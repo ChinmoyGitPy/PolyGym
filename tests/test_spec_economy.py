@@ -1,11 +1,11 @@
 """Economy, tech, cities and building rules (spec 05, spec 11)."""
-from polygym import actions as A
-from polygym import rules as R
-from polygym.commands import BuildCommand, CityRewardCommand, EndTurnCommand, ResearchCommand, TrainCommand
-from polygym.enums import (CityReward, CommandTriggerType, ImprovementEffect, ImprovementType, ResourceType, TechType,
+from polygym.engine import actions as A
+from polygym.engine import rules as R
+from polygym.engine.commands import BuildCommand, CityRewardCommand, EndTurnCommand, ResearchCommand, TrainCommand
+from polygym.engine.enums import (CityReward, CommandTriggerType, ImprovementEffect, ImprovementType, ResourceType, TechType,
                            Terrain, UnitType)
-from polygym.gamedata import DATA
-from polygym.primitives import tech_price
+from polygym.engine.gamedata import DATA
+from polygym.engine.primitives import tech_price
 from tests.builder import add_city, add_unit, blank_state, game
 
 
@@ -158,7 +158,7 @@ def test_market_level_from_adjacent_sawmill():
     """Spec 05 §3.3 / spec 11 §12 GetAdjacencyBonusAt: max(1, neighbour level) per matching neighbour."""
     st = blank_state()
     add_city(st, 1, (4, 4), capital=True, border=2)
-    from polygym.state import ImprovementState
+    from polygym.engine.state import ImprovementState
     st.tile((4, 5)).improvement = ImprovementState(ImprovementType.Market, owner=1, level=0)
     st.tile((4, 6)).improvement = ImprovementState(ImprovementType.Sawmill, owner=1, level=3)
     assert R.calculate_improvement_level(st, st.tile((4, 5))) == 3

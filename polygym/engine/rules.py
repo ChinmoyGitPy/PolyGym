@@ -276,11 +276,11 @@ def can_defender_retaliate(state, attacker, defender, attack_damage) -> bool:
     return attacker.coordinates in opts
 
 
-def battle_results(state, attacker, defender, account_for_peace=True, simple_data=False) -> BattleResults:
-    """BattleHelpers.GetBattleResults 0x0279f1cc."""
+def battle_results(state, attacker, defender, account_for_peace=True, simple_data=False, need_move=True) -> BattleResults:
+    """BattleHelpers.GetBattleResults 0x0279f1cc. `need_move=False` skips the advance-path search for callers
+    that only read the damage numbers (pure speed-up, no other effect)."""
     res = BattleResults()
-    if account_for_peace and has_active_peace_treaty(state, defender, state.player(attacker.owner)) \
-            and defender.owner != attacker.owner:
+    if account_for_peace and has_active_peace_treaty(state, defender, state.player(attacker.owner)):
         return res
     atk = get_attack(state, attacker)
     if attacker.has(UnitAbility.Tentacles):
@@ -299,7 +299,7 @@ def battle_results(state, attacker, defender, account_for_peace=True, simple_dat
     killed = res.attack_damage >= defender.health
     if killed:
         res.retaliation_damage = 0
-        if attacker.data.range == 1:
+        if attacker.data.range == 1 and need_move:
             s = settings_for_unit(state, attacker)
             s.allow_occupied = True             # BattleHelpers.c: CreateForUnit, then shouldAllowOccupiedTiles
             if get_path(state, attacker.coordinates, defender.coordinates, get_movement(state, attacker),
@@ -311,6 +311,48 @@ def battle_results(state, attacker, defender, account_for_peace=True, simple_dat
         res.retaliation_damage = -1
     res.reset_pacifist = res.attack_damage >= 1 and not defender.has_effect(UnitEffect.Invisible)
     return res
+
+
+def is_resource_visible(state, player, resource) -> bool:
+    """GameLogicData.IsResourceVisibleToPlayer 0x028066f4: an unlocked improvement, or one from a tech the
+    player can research next, requires the resource."""
+    if resource is None or int(resource) == 0:
+        return False
+    for i in DATA.unlocked_improvements(player):
+        if any(r.resource == resource for r in DATA.improvements[i].terrain_requirements):
+            return True
+    for t in DATA.unlockable_tech(player):
+        for i in DATA.techs[t].improvement_unlocks:
+            i = DATA.improvement_override(i, player.tribe)
+            if not DATA.improvements[i].hidden and \
+                    any(r.resource == resource for r in DATA.improvements[i].terrain_requirements):
+                return True
+    return False
+
+
+def get_resource(state, tile, pid):
+    """TileData.GetResource 0x027a59dc: explored, no improvement on the tile, and visible to the player."""
+    if not tile.get_explored(pid) or tile.resource is None or tile.improvement is not None:
+        return None
+    p = state.player(pid)
+    if p is None or not is_resource_visible(state, p, tile.resource):
+        return None
+    return tile.resource
+
+
+def is_connected(tile) -> bool:
+    """TileData.get_IsConnected 0x027a7d8c (city tiles)."""
+    imp = tile.improvement
+    if imp is None or imp.type != ImprovementType.City:
+        return False
+    return tile.owner != 0 and (imp.connected_to_capital_of == tile.owner or tile.capital_of == tile.owner)
+
+
+def can_be_accessed_by_player(state, tile, player) -> bool:
+    """TileData.CanBeAccessedByPlayer 0x027a5b88: terrain unlocked for movement, or a Bridge improvement."""
+    if tile.terrain in DATA.unlocked_movements(player):
+        return True
+    return tile.improvement is not None and tile.improvement.data.has(ImprovementAbility.Bridge)
 
 
 def is_being_captured(state, tile) -> bool:
@@ -347,13 +389,16 @@ def attack_options_at(state, player_id, pos, rng, include_hidden_tiles=False, un
     return out
 
 
-def attack_options(state, unit, ignore_diplomacy=False):
-    """UnitDataExtensions.GetAttackOptions 0x027ef8e0: none for followers or zero-attack units."""
+def attack_options(state, unit, ignore_diplomacy=False, rng=None):
+    """UnitDataExtensions.GetAttackOptions 0x027ef8e0: none for followers or zero-attack units. Note the
+    binary passes no custom unit to GetAttackOptionsAtPosition, so Infiltrate/Drench targeting comes from
+    the unit at the position."""
     if unit.has_leader:
         return []
     if unit.data.attack * 10 == 0 and not unit.has(UnitAbility.Convert) and not unit.has(UnitAbility.Infiltrate):
         return []
-    return attack_options_at(state, unit.owner, unit.coordinates, unit.data.range, False, unit, ignore_diplomacy)
+    return attack_options_at(state, unit.owner, unit.coordinates, unit.data.range if rng is None else rng,
+                             False, unit, ignore_diplomacy)
 
 
 # =================================================================================================
@@ -859,7 +904,7 @@ def can_build(state, tile, player, data) -> bool:
     if data.hidden:
         return False
     if data.type == ImprovementType.Road:
-        if tile.has_road or tile.owner not in (0, player.id):
+        if tile.road_present or tile.owner not in (0, player.id):
             return False
     elif tile.owner != player.id:
         if not data.has(ImprovementAbility.Freelance):
@@ -981,10 +1026,79 @@ def can_unit_build(unit) -> bool:
 
 
 def can_disembark(state, unit) -> bool:
-    """CanDisembark: a carrier with a passenger next to an accessible land tile (approximation)."""
-    if unit.passenger is None or not unit.can_move():
+    """UnitDataExtensions.CanDisembark 0x027f0848: a carrier standing on a wetland or a bridge."""
+    if unit.passenger is None:
         return False
-    return False  # Disembarking happens through movement (WillUnitEmbark == 2) in v124.
+    tile = state.tile(unit.coordinates)
+    if tile.is_wetland():
+        return True
+    return tile.improvement is not None and tile.improvement.data.has(ImprovementAbility.Bridge)
+
+
+def is_freezable_unit(state, unit, player) -> bool:
+    return unit.owner != player.id and not has_peace_with(player, unit.owner) and \
+        not unit.has_effect(UnitEffect.Frozen)
+
+
+def is_freezable(state, tile, player, only_owned=False) -> bool:
+    """TileData.IsFreezable 0x027a508c (spec 11 §12): explored, and water, flooded, another climate or skin
+    (v >= 112), or a freezable visible unit."""
+    if only_owned and tile.owner != player.id:
+        return False
+    if not tile.get_explored(player.id):
+        return False
+    if tile.is_water or tile.has_effect(TileEffect.Flooded):
+        return True
+    if tile.climate != player.climate or tile.skin != player.skin:
+        return True
+    u = visible_unit(state, tile, player.id)
+    return u is not None and is_freezable_unit(state, u, player)
+
+
+def can_freeze_area(state, unit, size=1) -> bool:
+    """UnitDataExtensions.CanFreezeArea 0x027f02d0."""
+    if unit.moved or unit.attacked or not unit.has(UnitAbility.FreezeArea):
+        return False
+    p = state.player(unit.owner)
+    return p is not None and any(is_freezable(state, t, p) for t in state.area(unit.coordinates, size, True, False))
+
+
+def has_breakable_ice(state, tile, pid) -> bool:
+    """TileData.HasBreakableIce 0x027a5374 (v >= 116)."""
+    if tile.terrain != Terrain.Ice:
+        return False
+    if tile.has_effect(TileEffect.Algae) or tile.has_improvement(ImprovementType.Bridge):
+        return True
+    u = tile.unit
+    return u is None or u.has(UnitAbility.Swim) or u.has(UnitAbility.Fly) or is_invisible(state, u, pid)
+
+
+def can_break_ice(state, unit) -> bool:
+    """UnitDataExtensions.CanBreakIce 0x027f02e8 (v >= 99)."""
+    if unit.has_leader or (unit.moved and not unit.has(UnitAbility.Dash)) or unit.attacked \
+            or unit.has(UnitAbility.AutoFreeze):
+        return False
+    return any(has_breakable_ice(state, t, unit.owner) for t in state.area(unit.coordinates, 1, True, False))
+
+
+def can_explode(state, unit) -> bool:
+    """UnitDataExtensions.CanExplode 0x027f04bc (v > 114)."""
+    if not unit.has(UnitAbility.Explode):
+        return False
+    old_enough = unit_age(state, unit) != 0 or unit.leader != 0
+    return old_enough and not unit.has_effect(UnitEffect.Frozen)
+
+
+def boost_options(state, tile, pid):
+    """TileDataExtensions.GetBoostOptions: own units in radius 1 (centre excluded) without Boosted, Swift or
+    a leader."""
+    out = []
+    for t in state.area(tile.coordinates, 1, True, False):
+        u = t.unit
+        if u is not None and u.owner == pid and not u.has_effect(UnitEffect.Boosted) \
+                and not u.has_effect(UnitEffect.Swift) and not u.has_leader:
+            out.append(t)
+    return out
 
 
 def unit_heal_amount(state, unit, tile) -> int:
@@ -1021,9 +1135,56 @@ def end_score(state, p) -> int:
     return int(p.score + int(np.round(np.float64(F32(m * F32(p.score))))))
 
 
+def count_capitals(state, p) -> int:
+    """PlayerExtensions.CountCapitals 0x027e6c94: real players whose start tile `p` owns."""
+    n = 0
+    for q in state.players:
+        if q.id == NATURE_PLAYER_ID:
+            continue
+        t = state.tile(q.start_tile)
+        if t is not None and t.owner == p.id:
+            n += 1
+    return n
+
+
+def _cmp_desc(a, b):
+    return -1 if a > b else (1 if a < b else 0)
+
+
 def players_sorted_by_rank(state):
-    alive = [p for p in state.players if p.id != NATURE_PLAYER_ID]
-    return sorted(alive, key=lambda p: (not is_alive(state, p), -p.score))
+    """GameState.GetPlayersSortedByRank 0x027af944: sort a copy of PlayerStates by cities (Domination),
+    capitals (Might) or score, ties by score, with .NET's unstable List.Sort; then the players still in the
+    game, the eliminated ones (latest elimination first) and Nature last."""
+    from .dotnet_sort import introsort
+    from .enums import GameMode
+    players = list(state.players)
+    mode = state.settings.game_mode
+    caps = {p.id: count_capitals(state, p) for p in players}
+    if mode == GameMode.Domination:
+        cmp = lambda a, b: _cmp_desc(a.cities, b.cities) or _cmp_desc(a.score, b.score)
+    elif mode == GameMode.Might:
+        cmp = lambda a, b: _cmp_desc(caps[a.id], caps[b.id]) or _cmp_desc(a.score, b.score)
+    else:
+        cmp = lambda a, b: _cmp_desc(a.score, b.score)
+    introsort(players, cmp, capacity=len(players))
+    nature = None
+    alive, gone = [], []
+    for p in players:
+        if p.id == NATURE_PLAYER_ID:
+            nature = p
+        elif p.wiped_at_command_index == -1:
+            alive.append(p)
+        else:
+            gone.append(p)
+
+    def elim_index(p):
+        return p.resigned_at_command_index if p.resigned_at_command_index > -1 else p.wiped_at_command_index
+    introsort(gone, lambda a, b: (elim_index(b) > elim_index(a)) - (elim_index(b) < elim_index(a)),
+              capacity=len(gone))
+    out = alive + gone
+    if nature is not None:
+        out.append(nature)
+    return out
 
 
 def count_real_alive_players(state) -> int:
@@ -1032,10 +1193,6 @@ def count_real_alive_players(state) -> int:
 
 def count_alive_players(state) -> int:
     return sum(1 for p in state.players if p.id != NATURE_PLAYER_ID and is_alive(state, p))
-
-
-def count_capitals(state, p) -> int:
-    return sum(1 for t in state.map.tiles if t.capital_of != 0 and t.owner == p.id and t.is_city)
 
 
 def try_get_winner(state):

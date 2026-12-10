@@ -133,8 +133,12 @@ class AttackCommand(Command):
             atk.moved = True
             A.modify_relations_from_attack(state, player, dfd.owner)
             return
-        if dfd is not None:
-            A.modify_relations_from_attack(state, player, dfd.owner)
+        if dfd is None:                                   # Drench on an empty floodable tile
+            atk.moved = not atk.has(UnitAbility.Escape)
+            atk.attacked = True
+            A.push(state, A.AttackAction(pid, self.origin, self.target, 0))
+            return
+        A.modify_relations_from_attack(state, player, dfd.owner)
         res = R.battle_results(state, atk, dfd, True, False)
         kill = dfd is not None and res.attack_damage >= dfd.health
         if atk.has(UnitAbility.Convert) and dfd is not None and not kill and dfd.owner != NATURE_PLAYER_ID:
@@ -156,9 +160,21 @@ class AttackCommand(Command):
                                          atk.data.range, atk.data.range >= atk.data.sight_range, atk)
             if any(o != self.target for o in others):
                 atk.attacked = False
-        # Push order from AttackCommand.ExecuteDefault: retaliation XOR kill-advance first, then splash, then
-        # the primary attack, then Reveal. LIFO therefore runs Reveal, primary, splash, retaliation/advance.
-        if not atk.has(UnitAbility.Freeze):
+        # Push order from AttackCommand.ExecuteDefault: Eat, then retaliation XOR kill-advance (or the Freeze
+        # action), then splash, then the primary attack, then Reveal (LIFO runs them in reverse).
+        if kill and atk.has(UnitAbility.Eat) and dfd.owner != NATURE_PLAYER_ID:
+            tail = atk
+            while tail.has_follower and state.find_unit(tail.follower) is not None:
+                tail = state.find_unit(tail.follower)
+            A.push(state, A.EatAction(pid, tail.id))
+        if atk.has(UnitAbility.Freeze):
+            A.push(state, A.FreezeUnitAction(pid, self.origin, self.target, res.attack_damage))
+            if atk.has_effect(UnitEffect.Invisible):
+                A.push(state, A.RevealAction(pid, self.origin))
+            if res.reset_pacifist:
+                A.reset_pacifist(state, player)
+            return
+        if True:
             if res.move_to_defeated_tile:
                 A.push(state, A.MoveAction(pid, atk.id, [self.origin, self.target], MoveReason.Attack))
             elif res.retaliation_damage >= 1:
@@ -168,7 +184,7 @@ class AttackCommand(Command):
                 if t.unit is None or R.has_active_peace_treaty(state, t.unit, player):
                     continue
                 if atk.has(UnitAbility.Poison):
-                    t.unit.add_effect(UnitEffect.Poisoned)
+                    A.push(state, A.PoisonUnitAction(pid, self.origin, t.coordinates))
                     continue
                 sr = R.battle_results(state, atk, t.unit, True, True)
                 A.push(state, A.AttackAction(pid, self.origin, t.coordinates, sr.floored_half_attack_damage()))
@@ -418,9 +434,22 @@ class PromoteCommand(Command):
             A.push(state, A.PromoteAction(self.player_id, self.coords))
 
 
+def valid_lost_city_location(state, tile) -> bool:
+    """ExamineRuinsCommand.ValidLostCityLocation 0x02798968."""
+    W, H = state.map.width, state.map.height
+    if min(tile.x, W - 1 - tile.x, tile.y, H - 1 - tile.y) < 1 or tile.owner != 0 or tile.terrain != Terrain.Ocean:
+        return False
+    for t in state.area(tile.coordinates, 2, True, False):
+        if t.improvement is not None and t.improvement.type in (ImprovementType.City, ImprovementType.Ruin):
+            return False
+    return True
+
+
 def ruins_reward(state, pid, tile) -> RuinsReward:
     """ExamineRuinsCommand.GetRuinsRewardDefault (spec 06 §2)."""
     player = state.player(pid)
+    if tile.is_water and DATA.tribes[player.tribe].has(TribeAbility.Flooded) and valid_lost_city_location(state, tile):
+        return RuinsReward.City
     rewards = [RuinsReward.Resources, RuinsReward.PopulationGrowth, RuinsReward.Swordsman,
                RuinsReward.Battleship, RuinsReward.Explorer, RuinsReward.FreeTech]
     n = len(rewards)
@@ -584,6 +613,7 @@ class EndTurnCommand(Command):
 class PeaceTreatyCommand(Command):
     player_id: int
     opponent_id: int
+    coords: Optional[Coords] = None
     type = CommandType.PeaceTreaty
 
     def is_valid(self, state):
@@ -631,6 +661,7 @@ class PeaceRequestResponseCommand(Command):
 class BreakPeaceCommand(Command):
     player_id: int
     opponent_id: int
+    coords: Optional[Coords] = None
     type = CommandType.BreakPeace
 
     def is_valid(self, state):
@@ -652,6 +683,7 @@ class BreakPeaceCommand(Command):
 class EstablishEmbassyCommand(Command):
     player_id: int
     opponent_id: int
+    coords: Optional[Coords] = None
     type = CommandType.EstablishEmbassy
 
     def is_valid(self, state):
@@ -692,3 +724,191 @@ class HideCommand(Command):
 
     def execute(self, state):
         A.push(state, A.HideAction(self.player_id, self.coords))
+
+
+@dataclass
+class DestroyEmbassyCommand(Command):
+    player_id: int
+    opponent_id: int
+    coords: Optional[Coords] = None
+    type = CommandType.DestroyEmbassy
+
+    def is_valid(self, state):
+        ok, err = passes_basic_validation(state, self.player_id)
+        if not ok:
+            return ok, err
+        p, o = state.player(self.player_id), state.player(self.opponent_id)
+        if o is None or not R.has_active_embassy_with(state, p, o):
+            return False, "no active embassy"
+        return True, ""
+
+    def execute(self, state):
+        A.push(state, A.DestroyEmbassyAction(self.player_id, self.opponent_id))
+
+
+class _UnitAbilityCommand(Command):
+    """Commands acting with the own unit on `coords`."""
+
+    def _unit(self, state):
+        ok, err = passes_basic_validation(state, self.player_id)
+        if not ok:
+            return None, err
+        u = _own_unit_at(state, self.player_id, self.coords)
+        if u is None:
+            return None, "no own unit"
+        return u, ""
+
+
+@dataclass
+class StayCommand(_UnitAbilityCommand):
+    """Bot-only: the unit stays and is exhausted (StayCommand.Execute)."""
+    player_id: int
+    coords: Coords
+    type = CommandType.Stay
+
+    def is_valid(self, state):
+        if self.player_id != state.current_player.id:
+            return False, ERR_PLAYER_MISMATCH
+        if pending_trigger(state, self.player_id) is not None:
+            return False, ERR_TRIGGER_EXISTS
+        return True, ""
+
+    def execute(self, state):
+        u = state.tile(self.coords).unit
+        if u is not None:
+            u.make_exhausted()
+
+
+@dataclass
+class DisembarkCommand(_UnitAbilityCommand):
+    player_id: int
+    coords: Coords
+    type = CommandType.Disembark
+
+    def is_valid(self, state):
+        u, err = self._unit(state)
+        if u is None or not R.can_disembark(state, u):
+            return False, err or "cannot disembark"
+        return True, ""
+
+    def execute(self, state):
+        A.push(state, A.DisembarkAction(self.player_id, self.coords))
+
+
+@dataclass
+class FreezeAreaCommand(_UnitAbilityCommand):
+    player_id: int
+    coords: Coords
+    type = CommandType.FreezeArea
+
+    def is_valid(self, state):
+        u, err = self._unit(state)
+        if u is None or not R.can_freeze_area(state, u, 1):
+            return False, err or "cannot freeze"
+        return True, ""
+
+    def execute(self, state):
+        state.tile(self.coords).unit.make_exhausted()
+        A.push(state, A.FreezeAreaAction(self.player_id, self.coords, 1, True, False))
+
+
+@dataclass
+class BreakIceCommand(_UnitAbilityCommand):
+    player_id: int
+    coords: Coords
+    type = CommandType.BreakIce
+
+    def is_valid(self, state):
+        u, err = self._unit(state)
+        if u is None or not R.can_break_ice(state, u):
+            return False, err or "cannot break ice"
+        return True, ""
+
+    def execute(self, state):
+        u = state.tile(self.coords).unit
+        u.make_exhausted()
+        if u.has_effect(UnitEffect.Invisible):
+            A.push(state, A.RevealAction(self.player_id, self.coords))
+        A.push(state, A.BreakIceAreaAction(self.player_id, self.coords, 1))
+
+
+@dataclass
+class ExplodeCommand(_UnitAbilityCommand):
+    player_id: int
+    coords: Coords
+    type = CommandType.Explode
+
+    def is_valid(self, state):
+        u, err = self._unit(state)
+        if u is None or not R.can_explode(state, u):
+            return False, err or "cannot explode"
+        return True, ""
+
+    def execute(self, state):
+        A.push(state, A.ExplodeUnitAction(self.player_id, self.coords))
+
+
+@dataclass
+class BoostCommand(_UnitAbilityCommand):
+    player_id: int
+    coords: Coords
+    type = CommandType.Boost
+    ability = UnitAbility.Boost
+
+    def is_valid(self, state):
+        u, err = self._unit(state)
+        if u is None or not u.has(self.ability) or not u.can_attack() or \
+                not R.boost_options(state, state.tile(self.coords), self.player_id):
+            return False, err or "cannot boost"
+        return True, ""
+
+    def execute(self, state):
+        state.tile(self.coords).unit.make_exhausted()
+        A.push(state, A.BoostOthersAction(self.player_id, self.coords))
+
+
+@dataclass
+class SwarmCommand(BoostCommand):
+    player_id: int
+    coords: Coords
+    type = CommandType.Swarm
+    ability = UnitAbility.Swarm
+
+
+@dataclass
+class DecomposeCommand(Command):
+    player_id: int
+    coords: Coords
+    type = CommandType.Decompose
+
+    def is_valid(self, state):
+        ok, err = passes_basic_validation(state, self.player_id)
+        if not ok:
+            return ok, err
+        t = state.tile(self.coords)
+        p = state.player(self.player_id)
+        if t is None or t.improvement is None or not DATA.has_player_ability(p, PlayerAbility.Decompose) \
+                or not R.can_destroy(state, t, p) or ImprovementEffect.decomposing in t.improvement.effects:
+            return False, "cannot decompose"
+        return True, ""
+
+    def execute(self, state):
+        if state.tile(self.coords).owner == self.player_id:
+            A.push(state, A.DecomposeAction(self.player_id, self.coords))
+
+
+@dataclass
+class ClearTileEffectCommand(_UnitAbilityCommand):
+    player_id: int
+    coords: Coords
+    effect: int
+    type = CommandType.ClearTileEffect
+
+    def is_valid(self, state):
+        u, err = self._unit(state)
+        if u is None or not state.tile(self.coords).has_effect(self.effect):
+            return False, err or "no such effect"
+        return True, ""
+
+    def execute(self, state):
+        A.push(state, A.ClearTileEffectAction(self.player_id, self.coords, self.effect))

@@ -1,10 +1,10 @@
 """Hand-built positions for rule tests: an all-Field map, fully explored, with explicit cities and units."""
-from polygym import actions as A
-from polygym.enums import (NATURE_PLAYER_ID, GameStateState, ImprovementType, TechType, Terrain, TribeType,
+from polygym.engine import actions as A
+from polygym.engine.enums import (NATURE_PLAYER_ID, GameStateState, ImprovementType, TechType, Terrain, TribeType,
                            UnitType)
-from polygym.game import Game
-from polygym.gamedata import DATA
-from polygym.state import GameSettings, GameState, ImprovementState, MapData, PlayerState, TileData
+from polygym.engine.game import Game
+from polygym.engine.gamedata import DATA
+from polygym.engine.state import GameSettings, GameState, ImprovementState, MapData, PlayerState, TileData
 
 
 def blank_state(width=9, tribes=(TribeType.Imperius, TribeType.Bardur), techs=None, settings=None, explored=True):

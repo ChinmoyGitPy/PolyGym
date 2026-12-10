@@ -1,23 +1,43 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "polygym"
-version = "0.1.0"
-description = "Headless turn-based strategy rules engine reconstructed from a binary-derived specification"
+version = "0.3.0"
+description = "Reinforcement-learning environments for The Battle of Polytopia: a headless rules engine, Gymnasium and PettingZoo envs, built-in bots, an arena and a replay viewer"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
-[project.optional-dependencies]
-test = ["pytest>=7"]
-rl = ["gymnasium>=1.0", "pettingzoo>=1.24"]
+license = "MIT"
+keywords = ["reinforcement-learning", "gymnasium", "pettingzoo", "polytopia", "strategy-game", "multi-agent"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Games/Entertainment :: Turn Based Strategy",
+]
 
-[tool.setuptools]
-packages = ["polygym"]
+[project.urls]
+Repository = "https://github.com/ChinmoyGitPy/PolyGym"
+
+[project.optional-dependencies]
+rl = ["gymnasium>=1.0", "pettingzoo>=1.24"]
+train = ["gymnasium>=1.0", "pettingzoo>=1.24", "sb3-contrib>=2.3"]
+test = ["pytest>=7", "psutil>=5"]
+all = ["gymnasium>=1.0", "pettingzoo>=1.24", "sb3-contrib>=2.3", "pytest>=7", "psutil>=5"]
+
+[project.scripts]
+polygym-arena = "polygym.arena:main"
+polygym-replay = "polygym.viz.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["polygym*"]
 
 [tool.setuptools.package-data]
-polygym = ["data/*.json"]
+"polygym.engine" = ["data/*.json"]
+"polygym.viz" = ["viewer.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

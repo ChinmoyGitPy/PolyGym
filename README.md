@@ -1,114 +1,575 @@
 # PolyGym
 
-A headless Python rules engine for a turn-based 4X strategy game, rebuilt from the binary-derived
-specification in `Polytopia RE 0.1 (Alpha).zip` (game version 124, GameLogicData v28). It is meant as the
-reference implementation for a reinforcement-learning environment: correct first, fast later.
+**Reinforcement-learning environments for _The Battle of Polytopia_.**
 
-## Quick start
+PolyGym is a headless, deterministic re-implementation of Polytopia's rules (game version 124, GameLogicData
+v28) packaged for RL research. You can train agents with any Gymnasium or PettingZoo library, pit them against
+the game's own AI or against each other, and watch the games in a browser.
 
-```python
-from polygym import Game, GameSettings, TribeType
-from polygym.enums import MapPreset
+- **Faithful rules.** Combat, movement, fog of war, economy, the tech tree, diplomacy, every victory rule and
+  all 16 tribes, including the special tribes' mechanics. Checked against 2,523 vectors recorded from the
+  game's own code and against spec-cited rule tests.
+- **Standard APIs.** A Gymnasium env (`PolyGym-v0`) for one learner, and a PettingZoo AEC env for self-play and
+  multi-agent training. Both pass the official API checkers.
+- **Action masking built in.** One flat `Discrete` action space with a legality mask, ready for
+  `MaskablePPO`.
+- **Real opponents.** The game's built-in AI, ported in full, at four difficulties. There are also random and
+  passive baselines, and any trained model can take a seat.
+- **An arena.** Head-to-head matches, win-rate evaluation and round-robin tournaments, from Python or the
+  command line.
+- **A replay viewer.** Any game becomes a single self-contained HTML page with a low-poly map, per-player fog,
+  tech trees and score charts.
+- **Reproducible.** One seed fixes the whole game, and the same seed and actions give the same game, byte for
+  byte.
 
-g = Game.new([TribeType.Imperius, TribeType.Bardur], map_seed=12345, seed=7,
-             settings=GameSettings(map_preset=MapPreset.Lakes, map_width=11))
-while not g.is_over:
-    cmds = g.legal_commands()      # action mask for the current player (spec 10 §5)
-    g.step(cmds[0])                # validate, execute, drain the LIFO action stack
+> PolyGym is an independent, unofficial research project. It is not affiliated with or endorsed by Midjiwan
+> AB, the developer of _The Battle of Polytopia_. See [Legal](#legal).
+
+---
+
+## Contents
+
+1. [Installation](#installation)
+2. [Quickstart](#quickstart)
+3. [How the environment works](#how-the-environment-works)
+4. [Training your own agent](#training-your-own-agent)
+5. [Playing agents against each other](#playing-agents-against-each-other)
+6. [Watching games](#watching-games)
+7. [Baseline opponents](#baseline-opponents)
+8. [Performance](#performance)
+9. [The engine API](#the-engine-api)
+10. [How correctness is checked](#how-correctness-is-checked)
+11. [Project layout](#project-layout)
+12. [Status and limitations](#status-and-limitations)
+13. [Development](#development)
+14. [Legal](#legal)
+
+---
+
+## Installation
+
+PolyGym needs **Python 3.10 or newer**. It is installed from GitHub; it is not on PyPI yet.
+
+```bash
+git clone https://github.com/ChinmoyGitPy/PolyGym.git
+cd PolyGym
+python -m venv .venv
+# Windows: .venv\Scripts\activate      macOS / Linux: source .venv/bin/activate
+pip install -e ".[train]"
 ```
 
-### As an RL environment
+Or install straight from GitHub, without a clone:
+
+```bash
+pip install "polygym[train] @ git+https://github.com/ChinmoyGitPy/PolyGym.git"
+```
+
+Pick the extras you need:
+
+| Extra | Adds | Use it for |
+|---|---|---|
+| _(none)_ | `numpy` | the engine, the arena against built-in bots, the replay viewer |
+| `rl` | `gymnasium`, `pettingzoo` | the Gymnasium and PettingZoo environments |
+| `train` | `rl` + `sb3-contrib` (Stable-Baselines3, PyTorch) | the training examples, loading trained models |
+| `test` | `pytest`, `psutil` | running the test suite and the sanity check |
+| `all` | everything above | development |
+
+Check the install:
+
+```bash
+python -c "import polygym, polygym.envs; print(polygym.__version__)"
+polygym-arena bot:hard random --games 2 --turns 10
+```
+
+Installing also adds two commands: `polygym-arena` (the same as `python -m polygym.arena`) and `polygym-replay`
+(the same as `python -m polygym.viz`).
+
+---
+
+## Quickstart
 
 ```python
 import gymnasium as gym
-import polygym.env                          # registers "PolyGym-v0"
+import numpy as np
+import polygym.envs                                   # registers "PolyGym-v0"
 
-env = gym.make("PolyGym-v0", tribes=("imperius", "bardur"), map_width=11, max_turns=50)
+env = gym.make("PolyGym-v0", tribes=("imperius", "bardur"), opponents="bot:easy", max_turns=30)
 obs, info = env.reset(seed=0)
+
 done = False
 while not done:
-    action = env.unwrapped.sample_legal_action()       # or your policy, masked with info["action_mask"]
+    legal = np.flatnonzero(info["action_mask"])       # the actions allowed right now
+    action = np.random.choice(legal)                  # <- your policy goes here
     obs, reward, terminated, truncated, info = env.step(action)
     done = terminated or truncated
+
+print("turn", info["turn"], "score", info["score"], "winner", info["winner"])
 ```
 
-- **One step is one command** (move a unit, train, research, end turn, ...). After the learner's command
-  the opponents act until it is the learner's turn again.
-- **Action space**: `Discrete(n)` with a legality mask in `info["action_mask"]` and `env.action_masks()`
-  (works with sb3-contrib `MaskablePPO`). Layout in `polygym/codec.py`: move and attack as
-  (source tile x target offset within 8 tiles), per-tile unit actions / upgrade / train / build / destroy,
-  then research, diplomacy, city reward, peace response and end turn. 93,037 actions on an 11 x 11 map.
-- **Observation** (`polygym/observation.py`), from the learner's view with fog: `tiles` (18 x W x W int16
-  planes: terrain, resource, improvement, owner, city, unit type / owner / health / flags, ...), `self`
-  (stars, score, cities, income, pending trigger, ...), `techs` (50 bits), `opponents` (score, cities,
-  diplomacy, embassies for met players). Owners are relative: 1 = me, 2.. = the next seats.
-- **Opponents**: `opponents=` takes any `policy(game, player_id) -> Command`; `RandomPolicy` (default) and
-  `PassivePolicy` are in `polygym/policies.py`.
-- **Rewards**: `reward_mode="score"` (score change / 1000 per step, +1 / -1 at the end) or `"win"`.
-- **Options**: `tribes=("imperius", ...)` or `"random"` / `"random_regular"` with `n_players`,
-  `map_preset`, `game_mode`, `learner_seat`, `max_turns`, `invalid_action="raise" | "end_turn" | "penalty"`.
+[`examples/quickstart.py`](examples/quickstart.py) is the same loop. It also prints what each action means
+(`env.unwrapped.describe_action(a)`) and an ASCII map (`render_mode="ansi"`).
 
-For self-play, `polygym.pz_env.env(tribes=...)` is a PettingZoo AEC env where every seat is an agent
-(observation = `{"observation": ..., "action_mask": ...}`). Both envs pass Gymnasium's `check_env` and
-PettingZoo's `api_test`.
+---
 
-`map_seed` drives the map generator (`System.Random`) and `seed` becomes `GameState.Seed` (the xxHash
-behind ruins rewards and scouts). Both are needed for a reproducible game (spec 09 §7). The Nature player's
-turn is played automatically.
+## How the environment works
 
-```
-pip install -e .[test,rl]
-python -m pytest            # 94 tests
-```
+### Seats, turns and steps
 
-## Layout
+A game has 2 to 16 **seats**. Seat _k_ is player id _k + 1_, and seat 0 moves first. In the Gymnasium env, one
+seat is the **learner** (`learner_seat`, default 0) and the other seats are **opponents**.
 
-| Module | Contents | Spec |
+**One `step` is one command**: move a unit, attack, train, build, research, accept a city reward, end the turn,
+and so on. A turn is a sequence of commands that finishes with *end turn*. After each of the learner's
+commands, the opponents and Nature play until it is the learner's turn again or the game ends. A typical
+30-turn game takes the learner 50 to 300 steps.
+
+### Actions and masking
+
+The action space is `Discrete(n)`, a fixed layout of every command that could ever apply on this map size
+(documented in [`polygym/engine/codec.py`](polygym/engine/codec.py)). `n` is large (94,142 on an 11×11 map)
+but usually only 10 to 100 actions are legal. The mask is available in three ways:
+
+- `info["action_mask"]`, a bool array of length `n`;
+- `env.unwrapped.action_masks()`, which `sb3-contrib`'s `MaskablePPO` calls automatically;
+- inside the observation under `"action_mask"`, if you pass `mask_in_obs=True`.
+
+An illegal action raises `IllegalAction` by default, which catches agent bugs early. Set
+`invalid_action="end_turn"` to play end turn instead, or `"penalty"` to give a reward of -0.1 and leave the
+state unchanged. Use one of these with algorithms that cannot mask, and with Gymnasium's `check_env`, which
+steps with unmasked random actions.
+
+### Observations
+
+With `obs_format="onehot"` (the default), the observation is a dict:
+
+| Key | Shape (2 players, 11×11) | Contents |
 |---|---|---|
-| `primitives.py` | legacy .NET `System.Random`, xxHash32 / `HashFunction`, rounding, damage maths, tech price | 01 §7.1, 03 §2 |
-| `mapgen.py` | `MapGenerator.GenerateInternal`, all six presets | 01 §7, 12 |
-| `enums.py`, `gamedata.py` | enums and balance tables from `enums.json` / `game_logic_data_v28.json`, unlock queries | 01, 05 §1 |
-| `state.py` | `GameState`, `PlayerState`, `TileData`, `UnitState`, `ImprovementState` | 01 §2–§6 |
-| `rules.py` | read-only rules: diplomacy, unit stats, combat, movement cost, pathfinding, economy, building, victory | 03, 04, 05, 06, 07, 10 |
-| `actions.py` | state-changing actions on the LIFO stack | 02, 11 |
-| `commands.py` | commands with `is_valid` / `execute` | 02 §3 |
-| `legal.py` | legal-command enumeration | 10 |
-| `scout.py` | explorer scout target choice and fog score | 11 §9 |
-| `setup.py`, `game.py` | match creation (`CreateLocalGame` + `StartMatch`) and the driver | 01 §8, 09 §8 |
-| `codec.py`, `observation.py` | integer action space with masks; fog-aware observations | 10 §5 |
-| `env.py`, `pz_env.py`, `policies.py` | Gymnasium env, PettingZoo AEC env, scripted opponents | |
+| `map` | `float32 (H, W, C)`, here `(11, 11, 168)` | per tile: explored, terrain, resource, building and level, city flags, owner, roads, tile effects, unit type, owner, HP, veteran, moved/attacked, unit effects |
+| `global` | `float32 (G,)`, here `(74,)` | stars, income, turn, score, cities, kills, units, the pending choice, 50 tech bits, one row per opponent |
+
+- **Ownership is relative to the observer:** channel `owner_seat0` is always "mine". A model therefore plays
+  any seat, but the channel count depends on the number of players.
+- **Fog of war follows the game:** unexplored tiles are all zeros, and hidden enemy units are not shown.
+- **Channel names:** `env.unwrapped.map_channels` and `env.unwrapped.global_features`.
+- **Compact form:** `obs_format="compact"` gives categorical `int16` planes instead, for models that embed
+  categories themselves.
+
+### Rewards and episode end
+
+| `reward_mode` | Per step | At the end |
+|---|---|---|
+| `"score"` (default) | change in the learner's in-game score ÷ 1000 | +1 for a win, -1 for a loss or elimination |
+| `"win"` | 0 | +1 / -1 |
+
+- **`terminated`** is True when the game is decided: a player wins (each `game_mode` has its own victory rule),
+  or the learner is eliminated.
+- **`truncated`** is True at `max_turns`.
+- `info` also carries `turn`, `score`, `winner`, `tribes` and `episode_seed`.
+
+### Options
+
+```python
+gym.make("PolyGym-v0",
+    tribes=("imperius", "bardur"),   # tribe per seat, or "random" / "random_regular" with n_players=...
+    map_width=11,                    # raised to the game's minimum for the player count
+    map_preset="lakes",              # dryland | lakes | continents | archipelago | waterworld | pangea
+    game_mode="domination",          # domination | perfection | glory | might
+    learner_seat=0,
+    opponents="bot:normal",          # see below; one spec for all other seats or a list, one per seat
+    reward_mode="score",
+    max_turns=50,
+    obs_format="onehot",             # or "compact"
+    mask_in_obs=False,
+    invalid_action="raise",          # or "end_turn" / "penalty"
+)
+```
+
+**Opponent specs** are used everywhere: in the env's `opponents=`, in the arena and on the command line.
+
+| Spec | Who plays |
+|---|---|
+| `"bot"`, `"bot:easy"`, `"bot:normal"`, `"bot:hard"`, `"bot:crazy"` | the game's own AI, run inside the engine |
+| `"random"` | uniform over legal actions, ending the turn 10% of the time |
+| `"passive"` | ends every turn at once |
+| `"sb3:path/to/model.zip"` | a trained Stable-Baselines3 / sb3-contrib model |
+| a model object, or any callable `policy(engine, player_id) -> int` | your own code |
+| `OpponentPool([...])` | a different member each episode (for self-play) |
+
+Tribes: Bardur, Imperius, Xin-xi, Oumaji, Kickoo, Hoodrick, Luxidoor, Vengir, Zebasi, Ai-Mo, Quetzali and
+Yădakk are the regular tribes. The special tribes are Aquarion, ∑∫ỹriȱŋ (`elyrion`), Polaris and Cymanti.
+Use the lower-case name without hyphens (`"xinxi"`, `"aimo"`, `"yadakk"`).
+
+---
+
+## Training your own agent
+
+The examples use [sb3-contrib](https://sb3-contrib.readthedocs.io)'s `MaskablePPO`. Any library that can apply
+an action mask works the same way.
+
+### 1. Against a fixed opponent
+
+```bash
+python examples/train_maskable_ppo.py --opponent random --timesteps 200000
+```
+
+The script trains with 4 parallel environments and saves checkpoints and `runs/ppo_random/model.zip`. It then
+plays 20 evaluation games and records one as `runs/ppo_random/eval_game.html`. The heart of it is:
+
+```python
+from sb3_contrib import MaskablePPO
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.vec_env import SubprocVecEnv
+import polygym.envs           # registers PolyGym-v0; keep it at the top so worker processes run it too
+
+if __name__ == "__main__":    # required by SubprocVecEnv on Windows and macOS
+    venv = make_vec_env("PolyGym-v0", n_envs=4, vec_env_cls=SubprocVecEnv,
+                        env_kwargs=dict(tribes=("imperius", "bardur"), opponents="random", max_turns=30,
+                                        render_mode=None))
+    model = MaskablePPO("MultiInputPolicy", venv, n_steps=512, batch_size=256, gamma=0.995, ent_coef=0.01,
+                        policy_kwargs=dict(net_arch=[256, 256]), verbose=1)
+    model.learn(total_timesteps=200_000)
+    model.save("runs/my_agent")
+```
+
+### 2. A curriculum of baselines
+
+Continue from a saved model against stronger opponents:
+
+```bash
+python examples/train_maskable_ppo.py --opponent bot:easy   --init runs/ppo_random/model.zip   --timesteps 1000000
+python examples/train_maskable_ppo.py --opponent bot:normal --init runs/ppo_bot_easy/model.zip --timesteps 2000000
+```
+
+Opponents can also be mixed per seat in multiplayer games, for example
+`opponents=["bot:hard", "random", "sb3:runs/rival.zip"]`.
+
+### 3. Self-play
+
+[`examples/self_play.py`](examples/self_play.py) trains against a growing pool of the agent's own past
+snapshots. The pool starts with random play, every `--snapshot-every` steps the current model joins it, and
+each episode draws an opponent from the pool. The pattern is:
+
+```python
+from polygym.envs import OpponentPool, PolytopiaEnv, SB3Policy
+
+pool = OpponentPool(["random"], latest_weight=0.5)          # members are shared...
+env = PolytopiaEnv(opponents=pool.spawn(seed=0), max_turns=30)  # ...each env draws its own opponent per episode
+# later, while training:
+model.save("runs/snap_1.zip")
+pool.add(SB3Policy.load("runs/snap_1.zip", deterministic=False))
+```
+
+### 4. Multi-agent training with PettingZoo
+
+The AEC env makes every seat whose controller is `"agent"` a learner. Seats set to `"bot:..."` are played by
+the engine between agent turns. The agent to act is always the player whose turn it is.
+
+```python
+from polygym.envs import aec_env
+
+env = aec_env(tribes=("imperius", "bardur", "oumaji"), controllers=("agent", "agent", "bot:hard"), max_turns=30)
+env.reset(seed=0)
+for agent in env.agent_iter():
+    obs, reward, termination, truncation, info = env.last()    # obs = {"observation": ..., "action_mask": ...}
+    action = None if termination or truncation else my_policies[agent](obs)
+    env.step(action)
+```
+
+See [`examples/multiagent_pettingzoo.py`](examples/multiagent_pettingzoo.py).
+
+### 5. Your own algorithm or network
+
+You need nothing beyond the observation and the mask:
+
+- **CNNs.** The `map` is channels-last `(H, W, C)`; transpose to `(C, H, W)` for PyTorch convolutions.
+  SB3's default `MultiInputPolicy` flattens it, which works but ignores the spatial structure. A custom
+  `features_extractor_class` with a small CNN is the usual next step.
+- **Masking.** Apply the mask to the logits (set illegal logits to -inf) before sampling.
+- **Big action head.** The output layer is wide (94k on 11×11). Factorising it, for example into source tile
+  then action type, is a known win.
+- **Fixed shapes.** A trained model only fits games with the same map width, number of players and
+  `obs_format`. Loading it elsewhere raises a clear error.
+
+### Tips
+
+- Start small: 2 players, an 11×11 `lakes` or `continents` map, and `max_turns=20`–`30`.
+- `reward_mode="score"` gives a dense signal early on. Switch to `"win"` once the agent wins games.
+- Opponents set to `bot:*` cost about 10 ms per decision in Python, so train against `random` first.
+- Every episode's seed is in `info["episode_seed"]`. Run `env.reset(options={"episode_seed": s})` to replay
+  a game exactly.
+
+---
+
+## Playing agents against each other
+
+`polygym.arena` runs games between any player specs (bots, baselines, trained models or your own callables)
+and reports results. For a game cut off at `max_turns`, no one wins and the **leader** is the living player
+with the highest score. Reports count wins, losses and "won or led at the cut-off".
+
+### From the command line
+
+```bash
+# head to head, 20 games, seats alternating
+polygym-arena sb3:runs/ppo_random/model.zip bot:normal --games 20 --turns 30
+
+# round robin between several players, with names
+polygym-arena me=sb3:runs/self_play/model.zip old=sb3:runs/ppo_random/model.zip bot:hard bot:easy random --games 10
+
+# record the first game as a replay
+polygym-arena sb3:runs/ppo_random/model.zip bot:hard --games 10 --replay match.html
+```
+
+The other options are `--tribes`, `--width`, `--preset`, `--mode`, `--turns`, `--seed` and `--obs`, the
+observation format model players were trained with.
+
+### From Python
+
+```python
+from polygym.arena import play_game, evaluate, tournament, format_table
+
+# one game, recorded for the viewer
+r = play_game(["sb3:runs/ppo_random/model.zip", "bot:hard"], seed=7, max_turns=30, replay="game.html")
+print(r.winner, r.leader, r.scores, r.turns)
+
+# win rate against a baseline; the agent alternates seats, and so tribes
+res = evaluate("sb3:runs/ppo_random/model.zip", opponents="bot:normal", n_games=50, max_turns=30)
+print(res["win_rate"], res["lead_rate"], res["mean_score"])
+
+# round robin
+out = tournament({"ppo": "sb3:runs/ppo_random/model.zip", "hard": "bot:hard", "rnd": "random"}, n_games=10)
+print(format_table(out["table"]))
+```
+
+Your own agent only has to be a function:
+
+```python
+from polygym.arena import evaluate
+from polygym.policies import ObservationPolicy
+
+def my_agent(obs, mask):          # same obs as the Gymnasium env gives a learner
+    ...
+    return action
+
+evaluate(ObservationPolicy(my_agent), opponents="bot:hard", n_games=20)
+```
+
+Bots, scripted players and models can be mixed in games of up to 16 seats, for example
+`play_game(["sb3:a.zip", "bot:hard", "random"], tribes="random_regular")`.
+
+---
+
+## Watching games
+
+Every game can be saved as one self-contained HTML file. It needs no server or internet connection, and
+opens in any browser.
+
+```bash
+polygym-replay --tribes bardur imperius xinxi oumaji --turns 70 --out demo.html     # a bot game
+polygym-arena sb3:runs/my_agent.zip bot:hard --games 1 --replay my_agent.html       # your agent
+```
+
+To record from your own loop, attach a `ReplayRecorder` to the engine:
+
+```python
+from polygym.viz import ReplayRecorder
+
+engine = env.unwrapped.engine
+rec = ReplayRecorder()                      # one recorder per episode
+engine.add_command_listener(rec)            # sees every command, bots' included
+obs, info = env.reset(seed=3)
+rec.start(engine)                           # opening frame (keeps anything opponents already played)
+...                                         # play the episode
+rec.save_html("episode.html")               # or rec.save_json("episode.json"), droppable onto any viewer page
+```
+
+The viewer has:
+
+- **The map:** faceted low-poly terrain, units in tribe colours with HP and status markers, cities by level,
+  buildings, resources, roads and borders, and an arrow for each move or attack.
+- **A timeline:** play and pause, single steps, jumps by turn and a speed setting. The keyboard works too:
+  <kbd>Space</kbd>, the arrow keys, and <kbd>Shift</kbd>+arrows for turns.
+- **View:** the whole map, or any one player's fog of war.
+- **Players:** stars and income, score, cities, units, techs and kills, plus a score-by-turn chart.
+- **Tech tree:** all 26 techs per tribe, with what each unlocks and the turn it was researched.
+- **Log:** a clickable history of every command, a sprite gallery, and tile details on hover.
+
+[`examples/four_tribes_demo.html`](examples/four_tribes_demo.html) is a recorded 70-turn, four-tribe bot
+game. The sprites are original artwork. They cover all units and buildings of the regular tribes; the special
+tribes' unique units are drawn as a generic marker.
+
+---
+
+## Baseline opponents
+
+The built-in bot is a full port of the game's AI (spec 08). Difficulty sets the bot's handicap, as in the
+game: `easy` < `normal` < `hard` < `crazy`. For reference, here is how the baselines fare against each other
+under the arena's defaults (2 players, Imperius vs Bardur, 11×11 Lakes, domination, 30-turn cut-off, seats
+alternating, 10 games per pairing). Each cell is the share of games the row player won or led at the cut-off:
+
+| row vs column | bot:crazy | bot:hard | bot:normal | bot:easy | random | passive |
+|---|---:|---:|---:|---:|---:|---:|
+| **bot:crazy** | – | 80% | 90% | 90% | 100% | 100% |
+| **bot:hard** | 20% | – | 80% | 100% | 100% | 100% |
+| **bot:normal** | 10% | 20% | – | 80% | 100% | 100% |
+| **bot:easy** | 10% | 0% | 20% | – | 100% | 100% |
+| **random** | 0% | 0% | 0% | 0% | – | 100% |
+| **passive** | 0% | 0% | 0% | 0% | 0% | – |
+
+Every bot beats random play outright most of the time within 30 turns: `crazy` 10/10, `hard` 10/10, `normal`
+9/10, `easy` 4/10. Beating `bot:easy` consistently is a sensible first milestone for a learned agent;
+beating `bot:crazy` is a strong result. To reproduce the table:
+
+```bash
+polygym-arena bot:crazy bot:hard bot:normal bot:easy random passive --games 10 --turns 30
+```
+
+---
+
+## Performance
+
+The engine is pure Python and favours correctness over speed. These numbers come from
+`python scripts/sanity_check.py --episodes 1000`, run on a 12-core Windows machine. The episodes mix 2 to 4
+players, special tribes, all six presets, 11×11 and 14×14 maps, and a 30-turn cut-off:
+
+| Opponents | Episodes | Crashes | Longest episode | Memory after warm-up | Learner steps/s per core | Engine commands/s per core | Learner steps/s, all workers |
+|---|---:|---:|---:|---|---:|---:|---:|
+| random | 1,000 | 0 | 285 steps | flat | 92 | 275 | 1,021 (12 workers) |
+| `bot:normal` | 120 | 0 | 161 steps | flat | 15 | 88 | 107 (11 workers) |
+
+A learner step includes everything the other seats do before the learner acts again. Training is slower than
+these collection rates because of the network updates: MaskablePPO with 4 to 6 envs runs at about 25 to 55
+steps/s on one CPU, depending on the opponent. The engine API is designed so that a compiled backend (C++ via
+pybind11 or nanobind) can replace the Python engine without touching the envs or training code. See
+[The engine API](#the-engine-api).
+
+---
+
+## The engine API
+
+The environments sit on a small, array-in/array-out interface
+([`polygym/engine/api.py`](polygym/engine/api.py)). You can also use it directly, for search-based agents
+(MCTS), custom tooling or a new backend:
+
+```python
+from polygym import EngineConfig, make_engine
+
+engine = make_engine(EngineConfig(tribes=("imperius", "bardur", "oumaji"),
+                                  controllers=("agent", "bot:hard", "agent"), max_turns=50))
+engine.reset(seed=123)                    # one seed drives everything
+while not (engine.is_terminal() or engine.is_truncated()):
+    pid = engine.current_player()         # always an agent seat; bot seats play inside the engine
+    obs = engine.observe(pid)             # {"map": (H, W, C), "global": (G,)}
+    legal = engine.get_legal_actions()    # int64 action ids; engine.action_mask() gives the bool mask
+    engine.step(int(legal[0]))
+
+snapshot = engine.get_state()             # bytes; engine.set_state(snapshot) restores it
+sim = engine.clone()                      # an independent copy, for lookahead search
+print(engine.describe_action(int(legal[0])), engine.score(1), engine.winner())
+```
+
+Everything that crosses this boundary is an `int`, `str`, `bytes` or NumPy array. To add a backend, implement
+the same methods with the same shapes and register it in `make_engine(config, backend=...)`; the envs take
+`backend=` too.
+
+**Determinism.** `reset(seed)` derives every random stream from that one integer with xxHash32: the map
+generator, the game's own hash (ruins, scouts, bot noise), the random tribe draw and opponent policy seeds. The
+same config, seed and actions give the same game, byte for byte.
+
+---
 
 ## How correctness is checked
 
-- **Binary vectors** (`tests/test_binary_vectors.py`): all 2,523 input/output vectors recorded by
-  emulating the game's own ARM64 functions must match bit for bit (xxHash32, `HashFunction`,
-  `System.Random`, `DomainSize`, `MinCapitalDistance`, `GetMinimumMapSize`, `BattleHelpers.Round`, the
-  capital probability tables, `MakeOcean` and the scout fog score).
-- **Spec-cited rule tests** (`tests/test_spec_*.py`): each test names the spec section and binary address
-  it checks: combat and retaliation, defence bonuses, movement costs and zone of control, roads, ports,
-  tech prices, city growth, rewards and triggers, income, building, capture, turn order and victory.
-- **Whole-game checks** (`tests/test_playthrough.py`): random legal play on several presets keeps the state
-  consistent (city counts, unit positions, health bounds, no negative stars) and is deterministic.
+The rules were rebuilt from a detailed specification of the game's compiled logic, and are checked at four
+levels:
 
-## Status and known gaps
+- **Binary vectors** ([`tests/test_binary_vectors.py`](tests/test_binary_vectors.py)): 2,523 input/output
+  vectors recorded by emulating the game's own functions must match bit for bit. They cover hashing, the
+  legacy .NET RNG, map-size rules, battle rounding, the capital placement tables, ocean generation and the
+  scout's fog score.
+- **Spec-cited rule tests** (`tests/test_spec_*.py`): each test names the spec section and function it checks.
+  They cover combat and retaliation, defence bonuses, movement and zone of control, roads and ports, tech
+  prices, city growth, rewards, income, building, capture, turn order, victory and the special abilities.
+- **Whole-game invariants and determinism** (`tests/test_playthrough.py`, `tests/test_bot.py`, plus a fuzzer
+  used during development): hundreds of random and bot games across every preset, mode and player count.
+  Units stay on their tiles with valid HP, stars never go negative, illegal actions are rejected without side
+  effects, and replays, `clone()` and `get_state`/`set_state` reproduce games exactly.
+- **External cross-check:** unit stats, and the damage of every pair of regular units at several health levels
+  and defence bonuses (1,280 attacks), match the community wiki's published stats and damage formula exactly.
 
-Implemented: setup, turn loop with Nature, income and turn-start effects, movement with fog, ZoC, roads,
-ports and embarking, combat (retaliation, Persist, Escape, Splash, Stomp, Convert), capture, city growth,
-level-up rewards and triggers, building (including adjacency levels and monuments), research and the tech
-tree with tribe overrides, ruins, the explorer scout, routes and capital connections, peace, embassies,
-tasks, scoring and every victory rule.
+---
 
-Not yet ported, or simplified (all documented in the code):
+## Project layout
 
-- Special-tribe mechanics: freezing and ice breaking, flooding and algae, tentacles, explode, boost and
-  swarm, the centipede (eat and segments), spore poisoning, and the Aquarion lost city. Units with these
-  abilities still move and fight with their base stats.
-- The built-in bot (spec 08). Every seat is agent-controlled (`AutoPlay = false`).
-- `UnitData.movementTerrain` is filled by code outside the decompiled assembly. Five units list it in the
-  data; for the rest it is derived from the `land` / `water` abilities (`gamedata.py`, `LAND_TERRAIN`).
-- Exact tie order of .NET's unstable sorts (`GetAreaSorted`, A* heap ties) and the bridge-direction rule are
-  approximations.
-- Whole generated maps have not been compared with a real client (the spec says the same of its own
-  map-generator port).
-- Speed: `legal_commands()` is pure Python and unoptimised (about 4.5 ms per env step on 11 x 11 with
-  random opponents; more on bigger maps and with more units).
+```
+polygym/
+  engine/            the rules engine
+    api.py           EngineConfig, PyEngine: the interface the envs use
+    rules.py ...     combat, movement, economy, diplomacy, victory; actions and commands
+    legal.py         legal-command enumeration
+    codec.py         the integer action space and masks
+    observation.py   observation encoders
+    bot.py           the game's built-in AI
+    mapgen.py        the map generator (all six presets)
+    data/            game balance tables (GameLogicData v28) and enums
+  envs/              Gymnasium env "PolyGym-v0" (gym_env.py) and PettingZoo AEC env (aec.py)
+  policies.py        baselines and adapters: RandomPolicy, PassivePolicy, ObservationPolicy, SB3Policy, OpponentPool
+  arena.py           play_game, evaluate, tournament; `python -m polygym.arena`
+  viz/               ReplayRecorder and the HTML viewer; `python -m polygym.viz`
+examples/            quickstart, MaskablePPO training, self-play, PettingZoo, a recorded demo game
+scripts/             sanity_check.py: crash / loop / memory / throughput check over many episodes
+tests/               binary vectors, spec-cited rules, bot, envs, arena, viewer
+```
+
+---
+
+## Status and limitations
+
+**Implemented:**
+
+- setup, the turn loop and income;
+- movement with fog, zone of control, roads, ports and embarking;
+- combat with every unit skill;
+- capture, city growth, level-up rewards and building, including adjacency bonuses and monuments;
+- research, ruins, the explorer, routes, peace and embassies;
+- scoring and all victory rules;
+- every special-tribe mechanic: freezing and ice, flooding, tentacles, explosions, swarm, poison and spores,
+  and the centipede;
+- the full built-in AI, including its opinion model.
+
+**Known gaps:**
+
+- `UnitData.movementTerrain` is filled outside the decompiled code. For most units it is derived from the
+  land and water abilities.
+- The bot keeps some scores at float64 where the game uses float32, so near-ties can break differently in
+  rare cases.
+- The A* heap's tie order and the bridge-direction rule are approximations.
+- The Aquarion lost city does not seed resources around itself. `EndMatchCommand` is not modelled.
+- Whole generated maps and bot decisions have not yet been compared with recordings from a real client.
+- Speed: see [Performance](#performance). A compiled backend is the planned fix.
+
+---
+
+## Development
+
+```bash
+pip install -e ".[all]"
+python -m pytest                                   # the full suite (154 tests), about 20 s
+python scripts/sanity_check.py --episodes 1000     # crashes, runaway episodes, memory, speed
+```
+
+`scripts/sanity_check.py --replay <index>` replays any failing episode exactly.
+
+---
+
+## Legal
+
+PolyGym is an independent, unofficial project made for research and education. It is not affiliated with,
+endorsed by or sponsored by Midjiwan AB. _The Battle of Polytopia_ and its tribe and unit names are
+trademarks of their owners.
+
+- The engine is an original re-implementation of the game's rules.
+- It ships the game's balance tables (`polygym/engine/data/`) so that the rules can be reproduced faithfully.
+- No game code, art or audio is included, and the viewer's sprites are original.
+- The reverse-engineering specification the engine was built from is not distributed with this repository.
+
+The code is released under the [MIT License](LICENSE).

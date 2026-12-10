@@ -2,11 +2,11 @@
 import pytest
 
 from polygym import Game, GameSettings
-from polygym import rules as R
-from polygym.commands import CaptureCommand, EndTurnCommand, MoveCommand
-from polygym.enums import GameMode, GameStateState, MapPreset, NATURE_PLAYER_ID, TechType, TribeType, UnitType
-from polygym.gamedata import DATA
-from polygym.setup import minimum_map_size
+from polygym.engine import rules as R
+from polygym.engine.commands import CaptureCommand, EndTurnCommand, MoveCommand
+from polygym.engine.enums import GameMode, GameStateState, MapPreset, NATURE_PLAYER_ID, TechType, TribeType, UnitType
+from polygym.engine.gamedata import DATA
+from polygym.engine.setup import minimum_map_size
 from tests.builder import add_city, add_unit, blank_state, game
 
 
@@ -57,8 +57,8 @@ def test_capture_village_flow():
     st = blank_state()
     add_city(st, 1, (1, 1), capital=True)
     add_city(st, 2, (7, 7), capital=True)
-    from polygym.state import ImprovementState
-    from polygym.enums import ImprovementType
+    from polygym.engine.state import ImprovementState
+    from polygym.engine.enums import ImprovementType
     st.tile((4, 4)).improvement = ImprovementState(ImprovementType.City, owner=0, level=1)
     u = add_unit(st, 1, UnitType.Warrior, (4, 4))
     g = game(st)
@@ -72,8 +72,8 @@ def test_capture_requires_unmoved_unit():
     """Spec 10 §3: CanMove requires !moved, so a unit cannot move onto a city and capture the same turn."""
     st = blank_state()
     add_city(st, 1, (1, 1), capital=True)
-    from polygym.state import ImprovementState
-    from polygym.enums import ImprovementType
+    from polygym.engine.state import ImprovementState
+    from polygym.engine.enums import ImprovementType
     st.tile((4, 4)).improvement = ImprovementState(ImprovementType.City, owner=0, level=1)
     u = add_unit(st, 1, UnitType.Warrior, (3, 4))
     g = game(st)
@@ -132,7 +132,7 @@ def test_first_meet_grants_stars():
     st.player(1).score = 1500
     p2 = st.player(2)
     p2.currency = 0
-    from polygym import actions as A
+    from polygym.engine import actions as A
     A.push(st, A.MeetAction(2, 1, (1, 1)))
     A.drain(st)
     assert p2.currency == 2 * 2 + 3 and p2.knows(1)

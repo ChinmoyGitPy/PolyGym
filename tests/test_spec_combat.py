@@ -1,10 +1,10 @@
 """Combat rules, each test citing the spec section and the binary address it checks."""
 import pytest
 
-from polygym import rules as R
-from polygym.commands import AttackCommand
-from polygym.enums import CityReward, TechType, Terrain, UnitEffect, UnitType
-from polygym.primitives import battle_damage, battle_round
+from polygym.engine import rules as R
+from polygym.engine.commands import AttackCommand
+from polygym.engine.enums import CityReward, TechType, Terrain, UnitEffect, UnitType
+from polygym.engine.primitives import battle_damage, battle_round
 from tests.builder import add_city, add_unit, blank_state, game
 
 

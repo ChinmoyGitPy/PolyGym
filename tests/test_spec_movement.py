@@ -1,9 +1,9 @@
 """Movement, terrain access and pathfinding (spec 04, spec 10 §4)."""
-from polygym import rules as R
-from polygym.commands import MoveCommand
-from polygym.enums import ImprovementType, TechType, Terrain, UnitEffect, UnitType
-from polygym.gamedata import DATA
-from polygym.state import ImprovementState
+from polygym.engine import rules as R
+from polygym.engine.commands import MoveCommand
+from polygym.engine.enums import ImprovementType, TechType, Terrain, UnitEffect, UnitType
+from polygym.engine.gamedata import DATA
+from polygym.engine.state import ImprovementState
 from tests.builder import add_city, add_unit, blank_state, game
 
 

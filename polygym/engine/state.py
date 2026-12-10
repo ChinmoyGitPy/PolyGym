@@ -239,10 +239,24 @@ class TileData:
     had_route: bool = False
     continent: int = 0
     bridge_horizontal: bool = False
+    # Non-serialized caches the game keeps on TileData (read by the bot; see TileData.CanCityBeUpgraded and
+    # AddUpgradeTech). They are part of observable bot behaviour, so they are kept with the state.
+    upgrade_tech: dict = field(default_factory=dict)
+    last_population_check: int = 0
+    available_population: int = 0
 
     @property
     def coordinates(self) -> Coords:
         return (self.x, self.y)
+
+    @property
+    def road_present(self) -> bool:
+        """TileData.get_HasRoad 0x027a702c: hasRoad, or a City or Bridge improvement."""
+        return self.has_road or (self.improvement is not None and
+                                 self.improvement.type in (ImprovementType.City, ImprovementType.Bridge))
+
+    def population_needed_to_upgrade(self) -> int:  # PopulationNeededToUpgradeCity 0x027a7704
+        return self.improvement.level - self.improvement.xp + 1
 
     @property
     def is_water(self) -> bool:                    # TileData.get_IsWater 0x027a5020
@@ -329,8 +343,8 @@ class PlayerState:
     wipe_outs: int = 0
     killer_id: int = 0
     killed_turn: int = 0
-    resigned_at_command_index: int = 0
-    wiped_at_command_index: int = 0
+    resigned_at_command_index: int = -1
+    wiped_at_command_index: int = -1
 
     def relation(self, other_id: int) -> DiplomacyRelation:
         """GetRelation: creates and stores a default entry on first read (spec 06 §1)."""
@@ -433,10 +447,13 @@ class GameState:
         return out
 
     def area_sorted(self, center: Coords, radius: int, allow_diagonal=True, include_center=False) -> List[TileData]:
-        """MapDataExtensions.GetAreaSorted 0x027c311c: the same scan sorted by Manhattan distance with .NET's
-        unstable Array.Sort(keys, items). Ties keep scan order here (exact introsort tie order not ported)."""
+        """MapDataExtensions.GetAreaSorted 0x027c311c: the area scan (x outer, y inner) sorted by Manhattan
+        distance with .NET's unstable Array.Sort(float[] keys, TileData[] items)."""
+        from .dotnet_sort import float_compare, introsort
         tiles = self.area(center, radius, allow_diagonal, include_center)
-        return sorted(tiles, key=lambda t: abs(t.x - center[0]) + abs(t.y - center[1]))
+        keys = [float(abs(t.x - center[0]) + abs(t.y - center[1])) for t in tiles]
+        introsort(keys, float_compare, values=tiles, capacity=len(keys))
+        return tiles
 
     def neighbors(self, c: Coords) -> List[TileData]:    # GetTileNeighbors 0x027c34bc
         return self.area(c, 1, True, False)

@@ -9,13 +9,13 @@ Layout, in order (N = W * W tiles, D = (2R + 1)^2 target offsets with R = MAX_RE
 |----------------|--------------------------|-----------------------------------------------------------|
 | move           | N * D                    | unit on tile i moves to tile i + offset                   |
 | attack         | N * D                    | unit on tile i attacks tile i + offset                    |
-| unit_action    | N * len(UNIT_ACTIONS)    | capture, ruins, recover, heal others, promote, disband, hide |
+| unit_action    | N * len(UNIT_ACTIONS)    | capture, ruins, recover, heal, promote, disband, hide, ability |
 | upgrade        | N * len(UnitType)        | upgrade the unit on tile i to a unit type                 |
 | train          | N * len(UnitType)        | train a unit type in the city on tile i                   |
 | build          | N * len(ImprovementType) | build an improvement on tile i                            |
 | destroy        | N                        | destroy the improvement on tile i                         |
 | research       | len(TechType)            | research a tech                                           |
-| diplomacy      | MAX_PLAYER_ID * 3        | peace treaty / break peace / embassy with player id 1..16 |
+| diplomacy      | MAX_PLAYER_ID * 4        | peace treaty / break peace / embassy / destroy embassy    |
 | city_reward    | len(CITY_REWARDS)        | answer a pending city level-up                            |
 | peace_response | 2                        | accept / reject a pending peace request                   |
 | end_turn       | 1                        |                                                           |
@@ -25,14 +25,17 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from . import commands as C
-from .enums import CityReward, ImprovementType, TechType, UnitType
+from . import rules as R
+from .enums import CityReward, ImprovementType, TechType, TileEffect, UnitType
 from .legal import legal_commands
 
 MAX_REACH = 8        # tiles: 4 movement (3 + Swift/Bubble) on roads (cost 5) is the farthest a move can go
 MAX_PLAYER_ID = 16
 UNIT_ACTIONS = (C.CaptureCommand, C.ExamineRuinsCommand, C.RecoverCommand, C.HealOthersCommand,
-                C.PromoteCommand, C.DisbandCommand, C.HideCommand)
-DIPLOMACY = (C.PeaceTreatyCommand, C.BreakPeaceCommand, C.EstablishEmbassyCommand)
+                C.PromoteCommand, C.DisbandCommand, C.HideCommand, C.DisembarkCommand, C.FreezeAreaCommand,
+                C.BreakIceCommand, C.ExplodeCommand, C.BoostCommand, C.SwarmCommand, C.DecomposeCommand,
+                "clear_algae", "clear_flood")
+DIPLOMACY = (C.PeaceTreatyCommand, C.BreakPeaceCommand, C.EstablishEmbassyCommand, C.DestroyEmbassyCommand)
 CITY_REWARDS = (CityReward.Workshop, CityReward.Explorer, CityReward.CityWall, CityReward.Resources,
                 CityReward.PopulationGrowth, CityReward.BorderGrowth, CityReward.Park, CityReward.SuperUnit)
 
@@ -109,6 +112,9 @@ class ActionCodec:
             return self._at("move", self._tile(cmd.frm) * self.n_offsets + self._offset(cmd.frm, cmd.to))
         if t is C.AttackCommand:
             return self._at("attack", self._tile(cmd.origin) * self.n_offsets + self._offset(cmd.origin, cmd.target))
+        if t is C.ClearTileEffectCommand:
+            slot = "clear_algae" if cmd.effect == TileEffect.Algae else "clear_flood"
+            return self._at("unit_action", self._tile(cmd.coords) * len(UNIT_ACTIONS) + UNIT_ACTIONS.index(slot))
         if t in UNIT_ACTIONS:
             return self._at("unit_action", self._tile(cmd.coords) * len(UNIT_ACTIONS) + UNIT_ACTIONS.index(t))
         if t is C.UpgradeCommand:
@@ -150,6 +156,10 @@ class ActionCodec:
             if cls is C.CaptureCommand:
                 u = state.tile(xy).unit
                 return C.CaptureCommand(pid, u.id if u is not None else -1, xy)
+            if cls == "clear_algae":
+                return C.ClearTileEffectCommand(pid, xy, TileEffect.Algae)
+            if cls == "clear_flood":
+                return C.ClearTileEffectCommand(pid, xy, TileEffect.Flooded)
             return cls(pid, xy)
         if block == "upgrade":
             return C.UpgradeCommand(pid, UNITS[i % len(UNITS)], self._xy(i // len(UNITS)))
@@ -162,7 +172,10 @@ class ActionCodec:
         if block == "research":
             return C.ResearchCommand(pid, TECHS[i])
         if block == "diplomacy":
-            return DIPLOMACY[i % len(DIPLOMACY)](pid, i // len(DIPLOMACY) + 1)
+            opp = i // len(DIPLOMACY) + 1
+            o = state.player(opp)
+            cap = R.current_capital(state, o) if o is not None else None
+            return DIPLOMACY[i % len(DIPLOMACY)](pid, opp, cap)
         if block == "city_reward":
             trig = C.pending_trigger(state, pid)
             return C.CityRewardCommand(pid, CITY_REWARDS[i], trig.coordinates if trig else None)

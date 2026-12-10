@@ -4,7 +4,7 @@ The stack is LIFO: `push(state, a)` then `push(state, b)` runs `b` first. `push_
 ActionBase.CommitSubActionsToStack, which runs sub-actions in insertion order (spec 11 §0).
 `drain(state)` is ActionManager.Update: pop the last action, run it if `is_valid`, repeat.
 """
-from .enums import (NATURE_PLAYER_ID, DeathCondition, CityReward, GridDirection, PlayerAbility, CommandTriggerType, DiplomacyMessageType, DiplomacyRelationState,
+from .enums import (NATURE_PLAYER_ID, TribeType, DeathCondition, CityReward, GridDirection, PlayerAbility, TileEffect, CommandTriggerType, DiplomacyMessageType, DiplomacyRelationState,
                     GameStateState, ImprovementAbility, ImprovementEffect, ImprovementType, MoveReason, ResourceType,
                     RuinsReward, TaskType, TechType, Terrain, TileEffect, TribeAbility, UnitAbility, UnitEffect,
                     UnitType)
@@ -335,6 +335,8 @@ class CityRewardAction(Action):
             push(state, UpdateCityConnectionsAction(self.player_id, [p.id for p in state.players]))
             push(state, UpdateRoutesAction(self.player_id))
             push(state, RuleAreaAction(self.player_id, self.coords))
+            if state.player(self.player_id).tribe == TribeType.Polaris:    # AddBorderGrowthActions 0x027639c8
+                push(state, FreezeAreaAction(self.player_id, self.coords, imp.border_size, False, True))
         elif r == CityReward.SuperUnit:
             train_on_occupied_space(state, self.player_id, self.coords,
                                     DATA.unit_override(UnitType.Giant, state.player(self.player_id).tribe))
@@ -510,7 +512,10 @@ class CaptureCityAction(Action):
         add_score(state, pid, score)
         if old != 0:
             push(state, DecreaseScoreAction(old, score))
+        spread = DATA.tribes[player.tribe].has(TribeAbility.Spread)
         for t in reversed(city_area_sorted(state, C)):
+            if spread and player.tribe == TribeType.Polaris:   # other Spread tribes change climate (cosmetic)
+                push(state, FreezeTileAction(pid, t.coordinates))
             check_surrounding_area(state, pid, t)
         for t in state.area(C.coordinates, C.improvement.border_size, True, True):
             if not t.get_explored(pid):
@@ -835,6 +840,8 @@ class TrainAction(Action):
         push(state, IncreaseScoreAction(self.player_id, R.unit_score(state, unit)))
         if unit.has(UnitAbility.Stomp):
             area_damage(state, unit)
+        if unit.has(UnitAbility.Tentacles):
+            update_tentacles(state)
         explore_from_tile(state, self.player_id, tile, unit.data.sight_range, True)
         check_surrounding_area(state, self.player_id, tile)
 
@@ -903,10 +910,33 @@ class MoveAction(Action):
             unit.direction = direction_between(self.path[-2], self.path[-1])
         if unit.passenger is not None:
             unit.passenger.coordinates = dst.coordinates
+        owner = state.player(unit.owner)
+        if dst.has_effect(TileEffect.Tentacle) and owner is not None:      # tentacle ambush 0x0277e1cc
+            tt = tentacle_owner(state, dst, owner)
+            if tt is not None:
+                r = R.battle_results(state, tt.unit, unit, True, False, need_move=False)
+                push(state, AttackAction(tt.unit.owner, tt.coordinates, dst.coordinates, r.attack_damage))
         if unit.has(UnitAbility.AutoHeal) and self.reason != MoveReason.Push:
             push(state, HealAction(unit.owner, dst.coordinates, 0))
+        check_step_on_poison(state, unit, dst)
+        check_bubble_step(state, unit, dst)
+        if unit.has(UnitAbility.Tentacles):
+            update_tentacles(state)
+        if unit.has(UnitAbility.AutoFreeze) and self.reason != MoveReason.Push:
+            push(state, FreezeAreaAction(unit.owner, dst.coordinates, 1, True, False))
         if unit.has(UnitAbility.Stomp) and self.reason != MoveReason.Push:
             area_damage(state, unit)
+        if unit.has(UnitAbility.AutoFlood):
+            push(state, FloodTileAction(unit.owner, dst.coordinates))
+        if unit.has(UnitAbility.Algae):
+            for c in self.path:
+                pt = state.tile(c)
+                if pt.is_water and not pt.has_effect(TileEffect.Algae):
+                    push(state, BuildAction(unit.owner, ImprovementType.AlgaeSpawn, c, deduct_cost=False))
+        if unit.has_follower and len(self.path) >= 2:                   # pull the centipede body along
+            f = state.find_unit(unit.follower)
+            if f is not None and chebyshev(f.coordinates, dst.coordinates) >= 2:
+                push(state, MoveAction(f.owner, f.id, [f.coordinates, self.path[-2]], MoveReason.Command))
         emb = R.will_unit_embark(state, unit, dst)
         if emb == 1:
             push(state, EmbarkAction(unit.owner, dst.coordinates))
@@ -990,10 +1020,12 @@ class AttackAction(Action):
 def perform_attack(state, pid, origin, target, damage):
     ttile = state.tile(target)
     defender = ttile.unit
-    if defender is None:
-        return
     otile = state.tile(origin) if origin is not None else None
     attacker = otile.unit if otile is not None else None
+    if defender is None:
+        if attacker is not None and attacker.has(UnitAbility.Drench) and R.is_floodable(ttile):
+            push(state, FloodTileAction(pid, target))
+        return
     if attacker is not None and origin != target:
         pid = attacker.owner
         attacker.direction = direction_between(origin, target)
@@ -1017,7 +1049,9 @@ def perform_attack(state, pid, origin, target, damage):
             vp.casualties += 1
         push(state, KillUnitAction(pid, target))
     elif attacker is not None and attacker.has(UnitAbility.Poison):
-        defender.add_effect(UnitEffect.Poisoned)
+        push(state, PoisonUnitAction(pid, origin, target))
+    if attacker is not None and attacker.has(UnitAbility.Drench) and R.is_floodable(ttile):
+        push(state, FloodTileAction(pid, target))
 
 
 class KillUnitAction(Action):
@@ -1033,8 +1067,20 @@ class KillUnitAction(Action):
         if u is None:
             return
         u.health = 0
+        if u.follower:                                   # unlink the centipede chain
+            f = state.find_unit(u.follower)
+            if f is not None:
+                f.leader = 0
+        if u.leader:
+            lead = state.find_unit(u.leader)
+            if lead is not None:
+                lead.follower = 0
+        if u.has_effect(UnitEffect.Poisoned):
+            spawn_spore_resource(state, self.player_id, tile)
         push(state, DecreaseScoreAction(u.owner, R.unit_score(state, u)))
         tile.unit = None
+        if u.has(UnitAbility.Tentacles):
+            update_tentacles(state)
         owner = state.player(u.owner)
         if owner is not None and state.settings.rules.death_condition == DeathCondition.Units \
                 and not R.is_alive(state, owner):
@@ -1394,6 +1440,21 @@ class ExamineRuinsAction(Action):
             train_on_occupied_space(state, pid, self.coords, DATA.unit_override(UnitType.Swordsman, p.tribe))
         elif r == RuinsReward.SuperUnit:
             train_on_occupied_space(state, pid, self.coords, DATA.unit_override(UnitType.Giant, p.tribe))
+        elif r == RuinsReward.City:                    # Aquarion lost city (v >= 107, spec 11 §8)
+            for n in state.neighbors(self.coords):
+                if n.terrain != Terrain.Ice:
+                    n.terrain = Terrain.Water
+                    n.update_altitude()
+            tile.improvement = ImprovementState(type=ImprovementType.City, owner=0, level=1, founded=0,
+                                                border_size=1, production=1)
+            tile.terrain = Terrain.Field
+            tile.update_altitude()
+            tile.flood()
+            # The game also seeds resources around the new city with MapGenerator.AddResource(RandomHash);
+            # that resource seeding is not ported.
+            push(state, UpdateCityConnectionsAction(pid, [pid]))
+            push(state, UpdateRoutesAction(pid))
+            push(state, CaptureCityAction(pid, self.coords))
 
 
 class ScoutMoveAction(Action):
@@ -1543,3 +1604,318 @@ class WipePlayerAction(Action):
             if o.id != v.id:
                 push(state, DestroyEmbassyAction(v.id, o.id))
                 push(state, DestroyEmbassyAction(o.id, v.id))
+
+
+# =================================================================================================
+# Special-tribe mechanics (spec 02 §3, spec 03 §6, spec 04 §4, spec 11 §12)
+# =================================================================================================
+def update_tentacles(state):
+    """ActionUtils.UpdateTentacles (v >= 105): clear every Tentacle effect, then mark the 8 neighbours of
+    every unfrozen Tentacles unit."""
+    for t in state.map.tiles:
+        t.remove_effect(TileEffect.Tentacle)
+    for t in state.map.tiles:
+        u = t.unit
+        if u is not None and u.has(UnitAbility.Tentacles) and not u.has_effect(UnitEffect.Frozen):
+            for n in state.neighbors(t.coordinates):
+                n.add_effect(TileEffect.Tentacle)
+
+
+def tentacle_owner(state, tile, player):
+    """ActionUtils.getTentacleOwner: a hostile Tentacles unit next to `tile`."""
+    for n in state.neighbors(tile.coordinates):
+        u = n.unit
+        if u is not None and u.has(UnitAbility.Tentacles) and not u.has_effect(UnitEffect.Frozen) \
+                and u.owner != player.id and not R.has_peace_with(player, u.owner):
+            return n
+    return None
+
+
+def spawn_spore_resource(state, pid, tile):
+    """ActionUtils.SpawnSporeResource: Spores on the tile, plus Algae on water."""
+    push(state, CreateResourceAction(pid, tile.coordinates, ResourceType.Spores))
+    if tile.is_water:
+        push(state, BuildAction(pid, ImprovementType.Algae, tile.coordinates, deduct_cost=False))
+
+
+def check_step_on_poison(state, unit, tile):
+    """ActionUtils.CheckStepOnPoison: improvements with the Poison ability poison units stepping on them."""
+    if tile.improvement is None or not tile.improvement.data.has(ImprovementAbility.Poison):
+        return
+    owner = state.player(unit.owner)
+    if (owner is not None and DATA.tribes[owner.tribe].has(TribeAbility.PoisonResist)) or unit.has(UnitAbility.Fly):
+        return
+    unit.add_effect(UnitEffect.Poisoned)
+
+
+def check_bubble_step(state, unit, tile):
+    """ActionUtils.CheckBubbleStep / RemoveBubble."""
+    owner = state.player(unit.owner)
+    if owner is not None and DATA.has_player_ability(owner, PlayerAbility.Bubble) and \
+            unit.has(UnitAbility.Amphibious) and tile.has_effect(TileEffect.Flooded):
+        unit.add_effect(UnitEffect.Bubble)
+    elif tile.is_land and not tile.is_wetland() and unit.has(UnitAbility.Amphibious):
+        unit.remove_effect(UnitEffect.Bubble)
+
+
+def check_ice_bank_levels(state, pid):
+    """ActionUtils.CheckIceBankLevels: refresh every Ice Bank's level."""
+    for t in state.map.tiles:
+        if t.has_improvement(ImprovementType.IceBank):
+            update_improvement_level(state, pid, t)
+
+
+class PoisonUnitAction(Action):
+    def __init__(self, player_id, origin, target):
+        super().__init__(player_id)
+        self.origin = origin
+        self.target = target
+
+    def execute(self, state):
+        u = state.tile(self.target).unit
+        if u is not None:
+            u.add_effect(UnitEffect.Poisoned)
+            if u.passenger is not None:
+                u.passenger.add_effect(UnitEffect.Poisoned)
+
+
+class FloodTileAction(Action):
+    def __init__(self, player_id, coords):
+        super().__init__(player_id)
+        self.coords = coords
+
+    def execute(self, state):
+        t = state.tile(self.coords)
+        if not R.is_floodable(t):
+            return
+        t.flood()
+        push(state, UpdateCityConnectionsAction(self.player_id, [self.player_id]))
+        push(state, UpdateRoutesAction(self.player_id))
+        if t.unit is not None:
+            check_bubble_step(state, t.unit, t)
+
+
+class FreezeTileAction(Action):
+    """ActionUtils.FreezeTile 0x02758c40."""
+
+    def __init__(self, player_id, coords):
+        super().__init__(player_id)
+        self.coords = coords
+
+    def execute(self, state):
+        t = state.tile(self.coords)
+        p = state.player(self.player_id)
+        if not R.is_freezable(state, t, p):
+            return
+        if t.is_water:
+            t.terrain = Terrain.Ice
+        if t.has_effect(TileEffect.Flooded):
+            t.remove_effect(TileEffect.Swamped)
+        t.climate, t.skin = p.climate, p.skin
+        check_ice_bank_levels(state, self.player_id)
+
+
+class FreezeUnitAction(Action):
+    """FreezeUnitAction (v >= 82, spec 11 §12)."""
+
+    def __init__(self, player_id, origin, target, damage=0):
+        super().__init__(player_id)
+        self.origin = origin
+        self.target = target
+        self.damage = damage
+
+    def execute(self, state):
+        tt = state.tile(self.target)
+        if tt.unit is None:
+            return
+        p = state.player(self.player_id)
+        modify_relations_from_attack(state, p, tt.unit.owner)
+        if self.origin is not None:
+            perform_attack(state, self.player_id, self.origin, self.target, self.damage)
+        u = tt.unit
+        if u is not None and u.health > 0:
+            u.make_exhausted()
+            u.add_effect(UnitEffect.Frozen)
+            reset_pacifist(state, p)
+            if u.has(UnitAbility.Tentacles):
+                update_tentacles(state)
+
+
+class FreezeAreaAction(Action):
+    """FreezeAreaAction: refresh connections, then freeze tiles and enemy units in the area."""
+
+    def __init__(self, player_id, coords, radius=1, freeze_units=True, only_owned=False):
+        super().__init__(player_id)
+        self.coords = coords
+        self.radius = radius
+        self.freeze_units = freeze_units
+        self.only_owned = only_owned
+
+    def execute(self, state):
+        p = state.player(self.player_id)
+        push(state, UpdateCityConnectionsAction(self.player_id, [self.player_id]))
+        push(state, UpdateRoutesAction(self.player_id))
+        for t in state.area_sorted(self.coords, self.radius, True, True):
+            if R.is_freezable(state, t, p, self.only_owned):
+                push(state, FreezeTileAction(self.player_id, t.coordinates))
+            u = R.visible_unit(state, t, p.id)
+            if self.freeze_units and u is not None and R.is_freezable_unit(state, u, p):
+                push(state, FreezeUnitAction(self.player_id, None, t.coordinates, 0))
+
+
+class BreakIceAction(Action):
+    """BreakIceAction.ExecuteDefault: Ice becomes Ocean, or Water next to non-ice land; a hidden unit on the
+    tile is revealed instead."""
+
+    def __init__(self, player_id, coords):
+        super().__init__(player_id)
+        self.coords = coords
+
+    def execute(self, state):
+        t = state.tile(self.coords)
+        if t.terrain != Terrain.Ice:
+            return
+        if t.unit is not None and R.is_invisible(state, t.unit, self.player_id):
+            push(state, RevealAction(self.player_id, self.coords))
+            return
+        orth = [state.tile((t.x + dx, t.y + dy)) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        near_land = any(n is not None and n.terrain != Terrain.Ice and n.is_land for n in orth)
+        t.terrain = Terrain.Water if near_land else Terrain.Ocean
+        t.climate = 0
+        t.update_altitude()
+        check_ice_bank_levels(state, self.player_id)
+
+
+class BreakIceAreaAction(Action):
+    def __init__(self, player_id, coords, radius=1):
+        super().__init__(player_id)
+        self.coords = coords
+        self.radius = radius
+
+    def execute(self, state):
+        push(state, UpdateCityConnectionsAction(self.player_id, [self.player_id]))
+        push(state, UpdateRoutesAction(self.player_id))
+        for t in state.area(self.coords, self.radius, True, False):
+            if R.has_breakable_ice(state, t, self.player_id):
+                push(state, BreakIceAction(self.player_id, t.coordinates))
+
+
+class ExplodeUnitAction(Action):
+    """ExplodeUnitAction (v >= 95, spec 11 §12)."""
+
+    def __init__(self, player_id, coords):
+        super().__init__(player_id)
+        self.coords = coords
+
+    def execute(self, state):
+        tile = state.tile(self.coords)
+        u = tile.unit
+        if u is None:
+            return
+        p = state.player(self.player_id)
+        if u.follower:
+            f = state.find_unit(u.follower)
+            if f is not None:
+                push(state, ExplodeUnitAction(self.player_id, f.coordinates))
+        if u.leader:
+            lead = state.find_unit(u.leader)
+            if lead is not None:
+                lead.follower = 0
+            u.leader = 0
+        spawn_spore_resource(state, self.player_id, tile)
+        for t in state.area_sorted(self.coords, 1, True, True):
+            d = t.unit
+            if d is None or d is u or R.has_active_peace_treaty(state, d, p):
+                continue
+            r = R.battle_results(state, u, d, True, False, need_move=False)
+            dmg = r.floored_half_attack_damage()
+            if dmg < d.health:
+                push(state, PoisonUnitAction(self.player_id, self.coords, t.coordinates))
+            push(state, AttackAction(self.player_id, self.coords, t.coordinates, dmg))
+            if r.reset_pacifist:
+                modify_relations_from_attack(state, p, d.owner)
+                reset_pacifist(state, p)
+        if u.owner == self.player_id:
+            add_score(state, u.owner, -R.unit_score(state, u))
+        tile.unit = None
+
+
+class BoostAction(Action):
+    def __init__(self, player_id, coords):
+        super().__init__(player_id)
+        self.coords = coords
+
+    def execute(self, state):
+        u = state.tile(self.coords).unit
+        if u is not None:
+            u.add_effect(UnitEffect.Swift)
+
+
+class BoostOthersAction(Action):
+    def __init__(self, player_id, coords):
+        super().__init__(player_id)
+        self.coords = coords
+
+    def execute(self, state):
+        for t in R.boost_options(state, state.tile(self.coords), self.player_id):
+            push(state, BoostAction(self.player_id, t.coordinates))
+
+
+class DecomposeAction(Action):
+    def __init__(self, player_id, coords):
+        super().__init__(player_id)
+        self.coords = coords
+
+    def execute(self, state):
+        imp = state.tile(self.coords).improvement
+        if imp is not None and ImprovementEffect.decomposing not in imp.effects:
+            imp.effects.append(ImprovementEffect.decomposing)
+
+
+class ClearTileEffectAction(Action):
+    def __init__(self, player_id, coords, effect):
+        super().__init__(player_id)
+        self.coords = coords
+        self.effect = effect
+
+    def execute(self, state):
+        t = state.tile(self.coords)
+        t.remove_effect(self.effect)
+        if self.effect == TileEffect.Algae:
+            t.remove_effect(TileEffect.Foam)
+        if self.effect == TileEffect.Flooded:
+            t.remove_effect(TileEffect.Swamped)
+        push(state, UpdateCityConnectionsAction(self.player_id, [self.player_id]))
+        push(state, UpdateRoutesAction(self.player_id))
+        if t.unit is not None:
+            t.unit.make_exhausted()
+
+
+class EatAction(Action):
+    """EatAction (v >= 120): a new Segment led by the eater on the first empty accessible neighbour, trying
+    the direction opposite the eater's facing, then -1, +1, -2, +2, ..."""
+
+    def __init__(self, player_id, eater_id):
+        super().__init__(player_id)
+        self.eater_id = eater_id
+
+    def execute(self, state):
+        tail = state.find_unit(self.eater_id)
+        if tail is None:
+            return
+        d0 = (int(tail.direction) + 4) % 8 if int(tail.direction) < 8 else 0
+        settings = R.settings_for_unit(state, tail)
+        origin = state.tile(tail.coordinates)
+        for i in range(1, 9):
+            s = 1 if i % 2 else -1
+            d = GridDirection((d0 + s * (i >> 1)) % 8)
+            dx, dy = DIRECTION_OFFSETS[d]
+            t = state.tile((tail.coordinates[0] + dx, tail.coordinates[1] + dy))
+            if t is None or t.unit is not None or not R.is_tile_accessible(state, t, origin, settings):
+                continue
+            seg = new_unit(state, tail.owner, UnitType.Segment, t.coordinates, tail.home)
+            seg.leader = tail.id
+            tail.follower = seg.id
+            t.unit = seg
+            add_score(state, tail.owner, R.unit_score(state, seg))
+            return

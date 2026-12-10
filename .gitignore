@@ -7,3 +7,6 @@ dist/
 
 # Reverse-engineering bundle (contains game binaries; too large for GitHub)
 Polytopia RE 0.1 (Alpha).zip
+sanity_report.json
+runs/
+.venv/

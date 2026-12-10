@@ -13,11 +13,11 @@ from collections import defaultdict
 
 import pytest
 
-from polygym.mapgen import (MapGen, Tile, add_distance_to_probability_table, domain_size,
+from polygym.engine.mapgen import (MapGen, Tile, add_distance_to_probability_table, domain_size,
                             index_for_probability_value, min_capital_distance, probability_in_range)
-from polygym.primitives import (F32, DotNetRandom, XXHash, battle_round, rgu_range_float,
+from polygym.engine.primitives import (F32, DotNetRandom, XXHash, battle_round, rgu_range_float,
                                 rgu_range_int, rgu_range_max, rgu_value)
-from polygym.scout import fog_score
+from polygym.engine.scout import fog_score
 
 VECTORS = os.path.join(os.path.dirname(__file__), "data", "binary_vectors.txt")
 
@@ -102,7 +102,7 @@ def _check(name, line):
     if name == "round":                      # BattleHelpers.Round
         return battle_round(int(a)) == int(c)
     if name == "minmap":                     # MapDataExtensions.GetMinimumMapSize (spec 09 §3)
-        from polygym.setup import minimum_map_size
+        from polygym.engine.setup import minimum_map_size
         return minimum_map_size(int(a)) == int(c) == min(30, max(11, math.ceil(math.sqrt(int(a))) * 3 + 2))
     if name == "prob":                       # capital probability-table helpers (spec 01 §7.5)
         w = int(a)

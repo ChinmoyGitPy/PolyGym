@@ -6,8 +6,8 @@ import random
 import pytest
 
 from polygym import Game, GameSettings
-from polygym import rules as R
-from polygym.enums import NATURE_PLAYER_ID, GameMode, MapPreset, TribeType
+from polygym.engine import rules as R
+from polygym.engine.enums import NATURE_PLAYER_ID, GameMode, MapPreset, TribeType
 
 
 def invariants(st):

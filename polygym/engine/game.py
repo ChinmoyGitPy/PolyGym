@@ -18,6 +18,7 @@ class Game:
     def __init__(self, state: GameState, auto_end_nature_turn: bool = True):
         self.state = state
         self.auto_end_nature_turn = auto_end_nature_turn
+        self.listeners = []        # callables(state, command) run after every command (tools, replays)
 
     @classmethod
     def new(cls, tribes: Sequence[TribeType], map_seed: int, seed: int = 0,
@@ -57,8 +58,13 @@ class Game:
         A.push(st, A.RunDeferredAction(cmd.player_id))      # runs after the command's own actions
         cmd.execute(st)
         A.drain(st)
+        self._notify(cmd)
         if self.auto_end_nature_turn:
             self._run_nature()
+
+    def _notify(self, cmd):
+        for fn in self.listeners:
+            fn(self.state, cmd)
 
     def _run_nature(self):
         """Nature (Id 255, AutoPlay) takes a turn every round and normally ends it at once (spec 06 §4)."""
@@ -69,3 +75,4 @@ class Game:
             st.current_command += 1
             cmd.execute(st)
             A.drain(st)
+            self._notify(cmd)
