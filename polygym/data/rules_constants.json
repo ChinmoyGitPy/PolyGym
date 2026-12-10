@@ -1,0 +1,66 @@
+{
+  "_comment": "Constants verified against libil2cpp.so (game version 124, GameLogicData v28) in the review pass. Addresses are virtual addresses (image base 0).",
+  "version": {
+    "game_version": 124,
+    "game_logic_data_version": 28,
+    "supported_game_versions": [51, 124],
+    "source": "VersionManager 0x027e9188 / 0x027f169c"
+  },
+  "game_rules_presets": {
+    "_source": "GameRules.LoadPreset 0x027a9cfc; all presets: AllowMirrorPick=false, AllowSpecialTribes=true, AllowTechSharing=true, PlayerDeathCondition=Cities(0)",
+    "Perfection": {"TurnLimit": 30, "ScoreLimit": 0, "WinByCapital": false, "WinByExtermination": false},
+    "Domination": {"TurnLimit": 0, "ScoreLimit": 0, "WinByCapital": false, "WinByExtermination": true},
+    "Glory": {"TurnLimit": 0, "ScoreLimit": 10000, "WinByCapital": false, "WinByExtermination": false},
+    "Might": {"TurnLimit": 0, "ScoreLimit": 0, "WinByCapital": true, "WinByExtermination": true},
+    "Tutorial": {"TurnLimit": 30, "ScoreLimit": 0, "WinByCapital": false, "WinByExtermination": false},
+    "Custom": {"TurnLimit": 0, "ScoreLimit": 0, "WinByCapital": false, "WinByExtermination": false},
+    "Sandbox": {"TurnLimit": 0, "ScoreLimit": 0, "WinByCapital": false, "WinByExtermination": false},
+    "None": {"TurnLimit": 0, "ScoreLimit": 0, "WinByCapital": false, "WinByExtermination": false}
+  },
+  "map_width_by_size": {"Tiny": 11, "Small": 14, "Normal": 16, "Large": 18, "Huge": 20, "Massive": 30},
+  "map_width_clamp": [11, 30],
+  "map_generator_presets": {
+    "_source": "MapGeneratorSettings.CreateFromPreset 0x027d72cc; defaults then overrides",
+    "defaults": {"wetness": 0.45, "richness": 1.0, "smoothIterations": 2, "preTerrainCityDensity": 0.3, "postTerrainCityDensity": 1.0, "minSuburbCount": 1, "maxSuburbCount": 2, "surroundingSpaceValue": 0.5, "shallowPercentOfWater": 0.0, "equalityIterations": 50, "equalityLimit": 1.01},
+    "None": {"wetness": 0.5, "smoothIterations": 1, "surroundingSpaceValue": 1.0},
+    "Continents": {"wetness": 0.5, "smoothIterations": 1, "surroundingSpaceValue": 1.0},
+    "Dryland": {"wetness": 0.0, "smoothIterations": 0, "preTerrainCityDensity": 0.0, "postTerrainCityDensity": 1.0, "minSuburbCount": 0, "maxSuburbCount": 0},
+    "Lakes": {"wetness": 0.3, "smoothIterations": 2, "surroundingSpaceValue": 1.0},
+    "Archipelago": {"wetness": 0.65, "smoothIterations": 0},
+    "WaterWorld": {"wetness": 0.85, "smoothIterations": 2, "preTerrainCityDensity": 0.1, "minSuburbCount": 0, "maxSuburbCount": 0},
+    "Pangea": {"wetness": 0.5, "smoothIterations": 1, "surroundingSpaceValue": 0.0}
+  },
+  "difficulty": {
+    "handicap_by_difficulty": {"Easy": 0, "Normal": 1, "Hard": 2, "Crazy": 4, "Frozen": -1},
+    "score_bonus_table": {"Easy": 0.0, "Normal": 1.0, "Hard": 2.0, "Crazy": 4.0, "Frozen": -1.0},
+    "bot_stupidity": "AutoPlay ? max(0, 2 - handicap) : 0",
+    "source": "GameSettings.HandicapFromDifficulty 0x0279d46c (table 0x00f82e84); float table 0x00f82e70"
+  },
+  "score_sheet": {
+    "tileValue": 20, "cityLevelScore": 50, "cityStarvationPenalty": 100, "cityXPScore": 5, "exploreValue": 5,
+    "ratingLimits": [20, 70, 95], "scoreLimits": [3000, 10000, 50000],
+    "source": "ScoreSheet..cctor 0x027a9b5c (+ <PrivateImplementationDetails> field RVA data)"
+  },
+  "city_reward_pairs_by_new_level": {
+    "_source": "CityRewardData static table [Workshop, Explorer, CityWall, Resources, PopulationGrowth, BorderGrowth, Park, SuperUnit]; GetCityRewardsForLevel(level-1) -> pair min(level-2, 3)",
+    "2": ["Workshop", "Explorer"],
+    "3": ["CityWall", "Resources"],
+    "4": ["PopulationGrowth", "BorderGrowth"],
+    "5+": ["Park", "SuperUnit"],
+    "production_modifier": {"Workshop": 1, "Park": 1}
+  },
+  "combat": {
+    "defence_bonus_x10": {"default": 10, "terrain_tech": 15, "fortified_city": 15, "fortified_walled_city": 40},
+    "poisoned_defence_bonus": "bonus >> 1 (v>=115)",
+    "attack_x10": "unitData.attack * 10 (+50 if Boosted)",
+    "damage_constant": 4.5,
+    "round": "nearest 10, half up"
+  },
+  "tech_price": "ceil( (tier + 4) + (cities - 1) * tier , times 0.66666 if Literacy )",
+  "rng": {
+    "xxhash_primes": [2654435761, 2246822519, 3266489917, 668265263, 374761393],
+    "HashFunction.Value": "hash * 2^-32",
+    "HashFunction.Range_int": "min + hash % (max - min)",
+    "System.Random": "legacy .NET Framework subtractive generator, MSEED 161803398"
+  }
+}
