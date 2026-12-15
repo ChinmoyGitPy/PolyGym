@@ -521,9 +521,9 @@ levels:
   [`scripts/cpp_parity.py`](scripts/cpp_parity.py)): the C++ engine is a line-by-line port, including .NET's
   unstable sort and every float32 rounding step, and is checked by playing both engines side by side and
   comparing the whole game after every step: every tile, unit and player, diplomacy, the bot's opinion caches,
-  the action mask, both observation formats and the rendered map. During development this covered about 440
-  games and 85,000 compared steps with random configs, special tribes, every preset and mode and bot seats at
-  all four difficulties, plus 36 whole bot-vs-bot games, with no divergence. The C++ map generator was also compared with the
+  the action mask, both observation formats and the rendered map. During development this covered 700 games
+  and 153,000 compared steps with random configs, special tribes, every preset and mode and bot seats at all
+  four difficulties, plus 36 whole bot-vs-bot games, with no divergence. The C++ map generator was also compared with the
   Python one on 5,014 maps ([`cpp/tests/compare_mapgen.py`](cpp/tests/compare_mapgen.py)). Replays recorded on
   either engine are identical.
 
