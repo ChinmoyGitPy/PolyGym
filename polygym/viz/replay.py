@@ -242,20 +242,19 @@ def export_html(replay_json: str, path, title="PolyGym replay"):
 
 
 def play_bot_game(tribes, seed=0, max_turns=30, map_width=14, map_preset="continents", game_mode="domination",
-                  difficulty="normal", meta=None) -> ReplayRecorder:
+                  difficulty="normal", meta=None, backend="auto") -> ReplayRecorder:
     """Record a game where the built-in bot plays every seat. Seat 1 stays non-AutoPlay (driven by the bot
     too) so the game is not ended at once by the 'no real players' rule (spec 09 §6)."""
-    from ..engine.api import EngineConfig, PyEngine
-    from ..engine.bot import bot_command
+    from ..engine.api import EngineConfig, make_engine
     n = len(tribes)
     controllers = ["agent"] + [f"bot:{difficulty}"] * (n - 1)
-    eng = PyEngine(EngineConfig(tribes=tuple(tribes), map_width=map_width, map_preset=map_preset,
-                                game_mode=game_mode, controllers=controllers, max_turns=max_turns))
+    eng = make_engine(EngineConfig(tribes=tuple(tribes), map_width=map_width, map_preset=map_preset,
+                                   game_mode=game_mode, controllers=controllers, max_turns=max_turns), backend)
     rec = ReplayRecorder(dict(meta or {}, seed=seed, max_turns=max_turns, difficulty=difficulty))
     eng.add_command_listener(rec)
     eng.reset(seed)                       # seat 1 moves first, so nothing is played before start()
     rec.start(eng._state)
-    eng._state.player(1).handicap = {"easy": 0, "normal": 1, "hard": 2, "crazy": 4}.get(difficulty, 1)
+    eng.set_handicap(1, {"easy": 0, "normal": 1, "hard": 2, "crazy": 4}.get(difficulty, 1))
     while not eng.is_terminal() and not eng.is_truncated():
         eng.step_bot()
     return rec

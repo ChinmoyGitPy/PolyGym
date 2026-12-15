@@ -10,3 +10,5 @@ Polytopia RE 0.1 (Alpha).zip
 sanity_report.json
 runs/
 .venv/
+*.pyd
+*.so

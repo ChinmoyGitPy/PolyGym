@@ -1,0 +1,3 @@
+# C++ engine sources (built into polygym._core by setup.py)
+recursive-include cpp *.hpp *.cpp *.inc *.py *.bat
+include setup.py

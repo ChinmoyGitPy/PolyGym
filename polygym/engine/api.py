@@ -1,9 +1,10 @@
 """The engine boundary: the only interface the RL wrappers (polygym/envs) use.
 
-Everything crossing it is an int, a str, bytes or a NumPy array, so a compiled backend (C++ via pybind11 or
-nanobind) can replace `PyEngine` without touching the envs, training scripts or tools. A backend must
-implement every public method and property of `PyEngine` with the same signatures, array shapes and dtypes,
-and give identical results for the same config and seed.
+Everything crossing it is an int, a str, bytes or a NumPy array, so a compiled backend can replace `PyEngine`
+without touching the envs, training scripts or tools. A backend must implement every public method and property
+of `PyEngine` with the same signatures, array shapes and dtypes, and give identical results for the same config
+and seed. `CppEngine` (polygym/engine/cpp_backend.py, the C++ engine in cpp/src built as polygym._core) is such
+a backend; `make_engine(backend="auto")` picks it whenever it is built.
 
 Determinism: `reset(seed)` derives every random stream from that one integer (`derive_seed`). The game itself
 has two independent sources (spec 09 §7): the map generator's System.Random(mapSeed) and the stateless
@@ -50,6 +51,32 @@ def _enum(cls, v):
     return v if isinstance(v, cls) else by_lower_name(cls, str(v))
 
 
+def resolve_config(config: "EngineConfig"):
+    """Validate a config -> (n_players, map width, controllers). Shared by every backend."""
+    n = config.resolved_n_players()
+    if not 2 <= n <= MAX_PLAYERS:
+        raise ValueError(f"a game has 2 to {MAX_PLAYERS} players, not {n}")
+    pool = {"random": PLAYABLE_TRIBES, "random_regular": REGULAR_TRIBES}.get(config.tribes) \
+        if isinstance(config.tribes, str) else None
+    if pool is not None and n > len(pool):
+        raise ValueError(f"tribes={config.tribes!r} draws from {len(pool)} tribes, not enough for {n} players")
+    width = max(config.map_width, minimum_map_size(n))
+    ctrl = list(config.controllers) if config.controllers is not None else ["agent"] * n
+    if len(ctrl) != n:
+        raise ValueError("one controller per seat")
+    for c in ctrl:
+        if c != "agent" and not (c == "bot" or (c.startswith("bot:") and c[4:] in HANDICAP_BY_DIFFICULTY)):
+            raise ValueError(f"unknown controller {c!r}")
+    return n, width, ctrl
+
+
+def controller_handicap(controller: str) -> int:
+    """The handicap a seat plays with: 0 for agents, the difficulty's for bots ("bot" = normal)."""
+    if controller == "agent":
+        return 0
+    return HANDICAP_BY_DIFFICULTY[controller.split(":")[1] if ":" in controller else "normal"]
+
+
 @dataclass
 class EngineConfig:
     """Everything that defines a game except the seed.
@@ -84,22 +111,7 @@ class PyEngine:
 
     def __init__(self, config: Optional[EngineConfig] = None):
         self.config = config or EngineConfig()
-        n = self.config.resolved_n_players()
-        if not 2 <= n <= MAX_PLAYERS:
-            raise ValueError(f"a game has 2 to {MAX_PLAYERS} players, not {n}")
-        pool = {"random": PLAYABLE_TRIBES, "random_regular": REGULAR_TRIBES}.get(self.config.tribes) \
-            if isinstance(self.config.tribes, str) else None
-        if pool is not None and n > len(pool):
-            raise ValueError(f"tribes={self.config.tribes!r} draws from {len(pool)} tribes, not enough for {n} players")
-        self._n = n
-        self._width = max(self.config.map_width, minimum_map_size(n))
-        ctrl = list(self.config.controllers) if self.config.controllers is not None else ["agent"] * n
-        if len(ctrl) != n:
-            raise ValueError("one controller per seat")
-        for c in ctrl:
-            if c != "agent" and not (c == "bot" or (c.startswith("bot:") and c[4:] in HANDICAP_BY_DIFFICULTY)):
-                raise ValueError(f"unknown controller {c!r}")
-        self._controllers = ctrl
+        self._n, self._width, self._controllers = resolve_config(self.config)
         self._codec = ActionCodec(self._width)
         self._game: Optional[Game] = None
         self._mask_cache = None
@@ -152,9 +164,7 @@ class PyEngine:
             tribes = pool[:self._n]
         else:
             tribes = [_enum(TribeType, t) for t in self.config.tribes]
-        handicaps = []
-        for c in self._controllers:
-            handicaps.append(0 if c == "agent" else HANDICAP_BY_DIFFICULTY[c.split(":")[1] if ":" in c else "normal"])
+        handicaps = [controller_handicap(c) for c in self._controllers]
         settings = GameSettings(game_mode=_enum(GameMode, self.config.game_mode),
                                 map_preset=_enum(MapPreset, self.config.map_preset), map_width=self._width)
         self._game = Game.new(tribes, map_seed=derive_seed(seed, STREAM_MAP), seed=derive_seed(seed, STREAM_GAME),
@@ -219,6 +229,11 @@ class PyEngine:
 
     def stars(self, player_id: int) -> int:
         return int(self._state.player(player_id).currency)
+
+    def set_handicap(self, player_id: int, handicap: int) -> None:
+        """Change a seat's handicap (bot strength and capital income) in the running game."""
+        self._state.player(player_id).handicap = int(handicap)
+        self._mask_cache = None
 
     # ---- actions ----------------------------------------------------------------------------------
     def action_mask(self) -> np.ndarray:
@@ -296,8 +311,28 @@ class PyEngine:
         return render_ascii(self._state, player_id)
 
 
-def make_engine(config: Optional[EngineConfig] = None, backend: str = "python"):
-    """Factory the envs use. A compiled backend registers itself here."""
+def cpp_available() -> bool:
+    """True when the compiled C++ engine (polygym._core) is importable."""
+    try:
+        from .cpp_backend import CppEngine  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def make_engine(config: Optional[EngineConfig] = None, backend: str = "auto"):
+    """Factory the envs use. backend: "auto" (C++ if it was built, else Python), "cpp" or "python".
+
+    Both backends give identical results for the same config and seed (tests/test_cpp_parity.py)."""
+    if backend == "auto":
+        backend = "cpp" if cpp_available() else "python"
     if backend == "python":
         return PyEngine(config)
+    if backend == "cpp":
+        try:
+            from .cpp_backend import CppEngine
+        except ImportError as e:
+            raise ImportError("the C++ engine is not built: reinstall polygym with a C++17 compiler, or run "
+                              "`python setup.py build_ext --inplace` in a checkout") from e
+        return CppEngine(config)
     raise ValueError(f"unknown engine backend {backend!r}")

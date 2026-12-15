@@ -21,6 +21,8 @@ the game's own AI or against each other, and watch the games in a browser.
   tech trees and score charts.
 - **Reproducible.** One seed fixes the whole game, and the same seed and actions give the same game, byte for
   byte.
+- **Fast.** The engine and the built-in AI are also implemented in C++ (`polygym._core`), used automatically
+  when it is built: 40 to 120 times the speed of the pure-Python engine, with identical games.
 
 > PolyGym is an independent, unofficial research project. It is not affiliated with or endorsed by Midjiwan
 > AB, the developer of _The Battle of Polytopia_. See [Legal](#legal).
@@ -83,6 +85,18 @@ polygym-arena bot:hard random --games 2 --turns 10
 
 Installing also adds two commands: `polygym-arena` (the same as `python -m polygym.arena`) and `polygym-replay`
 (the same as `python -m polygym.viz`).
+
+**The C++ engine.** `pip install` also compiles the C++ engine when a C++17 compiler is available (Visual Studio
+Build Tools 2019 or newer on Windows, GCC or Clang elsewhere); `pybind11` is fetched automatically. Without a
+compiler the build skips it and PolyGym runs on the pure-Python engine, with the same results, only slower.
+Check which one you have, and rebuild it in a clone after changing `cpp/`:
+
+```bash
+python -c "import polygym; print('C++ engine:', polygym.cpp_available())"
+python setup.py build_ext --inplace        # in a clone; or reinstall with pip install -e .
+```
+
+Set `POLYGYM_NO_CPP=1` while installing to skip the C++ build.
 
 ---
 
@@ -427,20 +441,26 @@ polygym-arena bot:crazy bot:hard bot:normal bot:easy random passive --games 10 -
 
 ## Performance
 
-The engine is pure Python and favours correctness over speed. These numbers come from
-`python scripts/sanity_check.py --episodes 1000`, run on a 12-core Windows machine. The episodes mix 2 to 4
+The engine exists twice: in C++ (`polygym._core`, built from [`cpp/src`](cpp/src)) and in pure Python
+([`polygym/engine`](polygym/engine)). `make_engine`, the envs and the arena use the C++ engine when it is built
+(`backend="auto"`); pass `backend="python"` or `backend="cpp"` to choose. Both give the same games for the same
+config, seed and actions (see [How correctness is checked](#how-correctness-is-checked)).
+
+`python scripts/sanity_check.py --episodes 1000` on a 12-core Windows machine, with episodes that mix 2 to 4
 players, special tribes, all six presets, 11×11 and 14×14 maps, and a 30-turn cut-off:
 
-| Opponents | Episodes | Crashes | Longest episode | Memory after warm-up | Learner steps/s per core | Engine commands/s per core | Learner steps/s, all workers |
-|---|---:|---:|---:|---|---:|---:|---:|
-| random | 1,000 | 0 | 285 steps | flat | 92 | 275 | 1,021 (12 workers) |
-| `bot:normal` | 120 | 0 | 161 steps | flat | 15 | 88 | 107 (11 workers) |
+| Opponents | Engine | Episodes | Crashes | Learner steps/s per core | Engine commands/s per core | Learner steps/s, all workers |
+|---|---|---:|---:|---:|---:|---:|
+| random | C++ | 1,000 | 0 | 3,808 | 11,383 | 29,209 (12 workers) |
+| random | Python | 1,000 | 0 | 92 | 275 | 1,021 (12 workers) |
+| `bot:normal` | C++ | 120 | 0 | 1,773 | 10,400 | 6,356 (11 workers) |
+| `bot:normal` | Python | 120 | 0 | 15 | 88 | 107 (11 workers) |
 
-A learner step includes everything the other seats do before the learner acts again. Training is slower than
-these collection rates because of the network updates: MaskablePPO with 4 to 6 envs runs at about 25 to 55
-steps/s on one CPU, depending on the opponent. The engine API is designed so that a compiled backend (C++ via
-pybind11 or nanobind) can replace the Python engine without touching the envs or training code. See
-[The engine API](#the-engine-api).
+A learner step includes everything the other seats do before the learner acts again; both engines played the
+same episodes. On the bare engine API (`python scripts/benchmark.py`), one core runs about 43,000 random-play
+steps per second (33,000 with an observation each step) and about 600 turns of bot-vs-bot play per second on a
+14×14 map, against 440 steps and 4 turns per second in Python. At these rates the game is rarely what limits
+training speed; the network updates are.
 
 ---
 
@@ -467,9 +487,11 @@ sim = engine.clone()                      # an independent copy, for lookahead s
 print(engine.describe_action(int(legal[0])), engine.score(1), engine.winner())
 ```
 
-Everything that crosses this boundary is an `int`, `str`, `bytes` or NumPy array. To add a backend, implement
-the same methods with the same shapes and register it in `make_engine(config, backend=...)`; the envs take
-`backend=` too.
+Everything that crosses this boundary is an `int`, `str`, `bytes` or NumPy array. `make_engine(config,
+backend="auto")` returns the C++ engine (`CppEngine`) when it is built and the Python one (`PyEngine`) otherwise;
+the envs, `play_game` and `play_bot_game` take `backend=` too. Snapshots from `get_state` belong to the backend
+that made them. `engine._state` gives the game as Python objects on both backends (a read-only copy on C++),
+and command listeners (`add_command_listener`, used by the replay recorder) work on both.
 
 **Determinism.** `reset(seed)` derives every random stream from that one integer with xxHash32: the map
 generator, the game's own hash (ruins, scouts, bot noise), the random tribe draw and opponent policy seeds. The
@@ -495,6 +517,15 @@ levels:
   effects, and replays, `clone()` and `get_state`/`set_state` reproduce games exactly.
 - **External cross-check:** unit stats, and the damage of every pair of regular units at several health levels
   and defence bonuses (1,280 attacks), match the community wiki's published stats and damage formula exactly.
+- **C++ against Python** ([`tests/test_cpp_parity.py`](tests/test_cpp_parity.py),
+  [`scripts/cpp_parity.py`](scripts/cpp_parity.py)): the C++ engine is a line-by-line port, including .NET's
+  unstable sort and every float32 rounding step, and is checked by playing both engines side by side and
+  comparing the whole game after every step: every tile, unit and player, diplomacy, the bot's opinion caches,
+  the action mask, both observation formats and the rendered map. During development this covered about 440
+  games and 85,000 compared steps with random configs, special tribes, every preset and mode and bot seats at
+  all four difficulties, plus 36 whole bot-vs-bot games, with no divergence. The C++ map generator was also compared with the
+  Python one on 5,014 maps ([`cpp/tests/compare_mapgen.py`](cpp/tests/compare_mapgen.py)). Replays recorded on
+  either engine are identical.
 
 ---
 
@@ -503,7 +534,8 @@ levels:
 ```
 polygym/
   engine/            the rules engine
-    api.py           EngineConfig, PyEngine: the interface the envs use
+    api.py           EngineConfig, PyEngine, make_engine: the interface the envs use
+    cpp_backend.py   CppEngine: the same interface on the C++ engine (polygym._core)
     rules.py ...     combat, movement, economy, diplomacy, victory; actions and commands
     legal.py         legal-command enumeration
     codec.py         the integer action space and masks
@@ -515,9 +547,14 @@ polygym/
   policies.py        baselines and adapters: RandomPolicy, PassivePolicy, ObservationPolicy, SB3Policy, OpponentPool
   arena.py           play_game, evaluate, tournament; `python -m polygym.arena`
   viz/               ReplayRecorder and the HTML viewer; `python -m polygym.viz`
+cpp/
+  src/               the engine and the bot in C++17 (one file per Python module) and the pybind11 bindings
+  src/generated/     enums and game data tables, generated by tools/gen_tables.py from the Python tables
+  tests/             map-generator comparison and a profiling driver
 examples/            quickstart, MaskablePPO training, self-play, PettingZoo, a recorded demo game
-scripts/             sanity_check.py: crash / loop / memory / throughput check over many episodes
-tests/               binary vectors, spec-cited rules, bot, envs, arena, viewer
+scripts/             sanity_check.py (crash / loop / memory / throughput), cpp_parity.py, benchmark.py
+tests/               binary vectors, spec-cited rules, bot, envs, arena, viewer, C++ against Python
+setup.py             builds the optional C++ extension
 ```
 
 ---
@@ -545,19 +582,25 @@ tests/               binary vectors, spec-cited rules, bot, envs, arena, viewer
 - The A* heap's tie order and the bridge-direction rule are approximations.
 - The Aquarion lost city does not seed resources around itself. `EndMatchCommand` is not modelled.
 - Whole generated maps and bot decisions have not yet been compared with recordings from a real client.
-- Speed: see [Performance](#performance). A compiled backend is the planned fix.
 
 ---
 
 ## Development
 
 ```bash
-pip install -e ".[all]"
-python -m pytest                                   # the full suite (154 tests), about 20 s
+pip install -e ".[all]"                            # also builds the C++ engine
+python -m pytest                                   # the full suite, about a minute
 python scripts/sanity_check.py --episodes 1000     # crashes, runaway episodes, memory, speed
+python scripts/cpp_parity.py --games 200           # C++ against Python, game by game
+python scripts/benchmark.py                        # engine throughput, both backends
 ```
 
 `scripts/sanity_check.py --replay <index>` replays any failing episode exactly.
+
+The Python engine is the reference: a rules change goes into `polygym/engine` first, then into the matching file
+in `cpp/src`, and `scripts/cpp_parity.py` must report no divergence. If you change the game data or enums, run
+`python cpp/tools/gen_tables.py` to regenerate the C++ tables (a test fails until you do), then rebuild with
+`python setup.py build_ext --inplace`.
 
 ---
 

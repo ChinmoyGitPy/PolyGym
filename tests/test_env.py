@@ -26,25 +26,25 @@ def _play(engine, n, seed):
         engine.step(int(legal[rng.randrange(len(legal))]))
 
 
-def test_one_seed_reproduces_everything():
+def test_one_seed_reproduces_everything(backend):
     """Every random stream comes from reset(seed): same seed -> identical maps, tribes and play."""
     cfg = EngineConfig(tribes="random", n_players=3)
-    a, b = PyEngine(cfg), PyEngine(cfg)
+    a, b = make_engine(cfg, backend), make_engine(cfg, backend)
     a.reset(11)
     b.reset(11)
     assert a.tribes == b.tribes
     _play(a, 150, 5)
     _play(b, 150, 5)
     assert a.get_state() == b.get_state()
-    fresh, other = PyEngine(cfg), PyEngine(cfg)
+    fresh, other = make_engine(cfg, backend), make_engine(cfg, backend)
     fresh.reset(11)
     other.reset(12)
     assert other.get_state() != fresh.get_state()        # a different seed gives a different game
     assert derive_seed(11, 1) != derive_seed(11, 2) and derive_seed(11, 1) == derive_seed(11, 1)
 
 
-def test_snapshot_round_trip():
-    e = make_engine(EngineConfig())
+def test_snapshot_round_trip(backend):
+    e = make_engine(EngineConfig(), backend)
     e.reset(3)
     _play(e, 40, 1)
     snap = e.get_state()
@@ -59,8 +59,8 @@ def test_snapshot_round_trip():
     assert e.get_state() == snap                         # the clone is independent
 
 
-def test_mask_matches_legal_actions_and_illegal_raises():
-    e = make_engine(EngineConfig())
+def test_mask_matches_legal_actions_and_illegal_raises(backend):
+    e = make_engine(EngineConfig(), backend)
     e.reset(0)
     legal = e.get_legal_actions()
     assert np.array_equal(np.flatnonzero(e.action_mask()), legal)
@@ -70,8 +70,8 @@ def test_mask_matches_legal_actions_and_illegal_raises():
         e.step(bad)
 
 
-def test_bot_controllers_run_inside_the_engine():
-    e = make_engine(EngineConfig(controllers=("agent", "bot:hard"), max_turns=5))
+def test_bot_controllers_run_inside_the_engine(backend):
+    e = make_engine(EngineConfig(controllers=("agent", "bot:hard"), max_turns=5), backend)
     e.reset(1)
     assert e.agent_ids() == [1]
     while not e.is_terminal() and not e.is_truncated():
@@ -80,14 +80,14 @@ def test_bot_controllers_run_inside_the_engine():
     assert e.turn() >= 5 or e.is_terminal()
 
 
-def test_observation_shapes_match_declaration():
+def test_observation_shapes_match_declaration(backend):
     for fmt in ("onehot", "compact"):
-        e = make_engine(EngineConfig(tribes=("imperius", "bardur", "oumaji"), obs_format=fmt))
+        e = make_engine(EngineConfig(tribes=("imperius", "bardur", "oumaji"), obs_format=fmt), backend)
         e.reset(4)
         obs = e.observe(1)
         for name, (shape, dtype) in e.observation_shapes().items():
             assert obs[name].shape == shape and obs[name].dtype == dtype
-    e = make_engine(EngineConfig())
+    e = make_engine(EngineConfig(), backend)
     e.reset(4)
     o = e.observe(1)
     names = map_channel_names(2)
@@ -123,8 +123,8 @@ def test_codec_round_trips_every_legal_command():
 
 
 # ---- Gymnasium ----------------------------------------------------------------------------------
-def test_reset_is_deterministic_and_fits_space():
-    env = PolytopiaEnv(max_turns=10)
+def test_reset_is_deterministic_and_fits_space(backend):
+    env = PolytopiaEnv(max_turns=10, backend=backend)
     o1, i1 = env.reset(seed=42)
     o2, i2 = env.reset(seed=42)
     for k in o1:
@@ -154,8 +154,8 @@ def test_illegal_action_policies():
     assert r == -0.1 and not term and not trunc
 
 
-def test_episode_runs_to_the_end():
-    env = gym.make("PolyGym-v0", tribes=("imperius", "bardur"), max_turns=8)
+def test_episode_runs_to_the_end(backend):
+    env = gym.make("PolyGym-v0", tribes=("imperius", "bardur"), max_turns=8, backend=backend)
     env.reset(seed=3)
     done, steps = False, 0
     while not done:
@@ -166,8 +166,8 @@ def test_episode_runs_to_the_end():
     assert info["turn"] >= 8 or term
 
 
-def test_score_reward_sums_to_score_change():
-    env = PolytopiaEnv(max_turns=6, opponents="passive")
+def test_score_reward_sums_to_score_change(backend):
+    env = PolytopiaEnv(max_turns=6, opponents="passive", backend=backend)
     _, info = env.reset(seed=5)
     start = info["score"]
     total, done = 0.0, False
@@ -191,8 +191,8 @@ def test_mixed_opponents_and_second_seat():
         done = term or trunc
 
 
-def test_bot_opponents():
-    env = PolytopiaEnv(opponents="bot:hard", max_turns=6)
+def test_bot_opponents(backend):
+    env = PolytopiaEnv(opponents="bot:hard", max_turns=6, backend=backend)
     env.reset(seed=2)
     done = False
     while not done:
@@ -200,9 +200,9 @@ def test_bot_opponents():
         done = term or trunc
 
 
-def test_gymnasium_env_checker():
+def test_gymnasium_env_checker(backend):
     from gymnasium.utils.env_checker import check_env
-    check_env(PolytopiaEnv(max_turns=4, invalid_action="end_turn"), skip_render_check=True)
+    check_env(PolytopiaEnv(max_turns=4, invalid_action="end_turn", backend=backend), skip_render_check=True)
 
 
 # ---- PettingZoo ----------------------------------------------------------------------------------
@@ -214,10 +214,10 @@ def test_pettingzoo_api():
 
 
 @pytest.mark.parametrize("controllers", [None, ("agent", "bot:normal", "agent")])
-def test_pettingzoo_selfplay_game_ends(controllers):
+def test_pettingzoo_selfplay_game_ends(controllers, backend):
     pytest.importorskip("pettingzoo")
     from polygym.envs import aec_env
-    e = aec_env(tribes=("imperius", "bardur", "oumaji"), controllers=controllers, max_turns=6)
+    e = aec_env(tribes=("imperius", "bardur", "oumaji"), controllers=controllers, max_turns=6, backend=backend)
     e.reset(seed=4)
     rng = np.random.default_rng(0)
     for agent in e.agent_iter(max_iter=20000):

@@ -31,7 +31,7 @@ class PolytopiaAECEnv(AECEnv):
     def __init__(self, tribes: Sequence = ("imperius", "bardur"), n_players: Optional[int] = None,
                  map_width: int = 11, map_preset="lakes", game_mode="domination", controllers=None,
                  max_turns: int = 50, obs_format: str = "onehot", render_mode: Optional[str] = None,
-                 backend: str = "python"):
+                 backend: str = "auto"):
         super().__init__()
         self.engine = make_engine(EngineConfig(tribes=tribes, n_players=n_players, map_width=map_width,
                                                map_preset=map_preset, game_mode=game_mode, controllers=controllers,

@@ -3,6 +3,7 @@ and throughput (steps per second).
 
     python scripts/sanity_check.py --episodes 1000 --workers 12
     python scripts/sanity_check.py --episodes 100 --opponents bot:normal
+    python scripts/sanity_check.py --episodes 100 --backend python      # the pure-Python engine
 
 Every episode gets its own seed (base seed + episode index), so any failure can be replayed exactly with
 `--replay <episode index>`. A JSON report is written to --out.
@@ -30,7 +31,7 @@ def episode_config(args, index):
     n_players = int(rng.choice([2, 2, 3, 4]))
     return dict(tribes="random" if args.special_tribes else "random_regular", n_players=n_players,
                 map_preset=PRESETS[int(rng.integers(len(PRESETS)))], map_width=int(rng.choice([11, 14])),
-                opponents=args.opponents, max_turns=args.max_turns, invalid_action="raise")
+                opponents=args.opponents, max_turns=args.max_turns, invalid_action="raise", backend=args.backend)
 
 
 def run_episode(args, index):
@@ -78,6 +79,7 @@ def main():
     ap.add_argument("--episodes", type=int, default=1000)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--opponents", default="random")
+    ap.add_argument("--backend", default="auto", choices=["auto", "cpp", "python"], help="engine backend")
     ap.add_argument("--max-turns", type=int, default=30)
     ap.add_argument("--step-cap", type=int, default=20000)
     ap.add_argument("--seed", type=int, default=0)
@@ -104,6 +106,7 @@ def main():
     growth = [o[2][-1][1] - o[2][1][1] for o in outs if len(o[2]) >= 2]
     report = dict(
         episodes=args.episodes, completed=len(results), crashed=len(errors), opponents=args.opponents,
+        backend=args.backend,
         max_turns=args.max_turns, workers=args.workers, wall_seconds=round(wall, 1),
         terminated=sum(r["terminated"] for r in results), truncated=sum(r["truncated"] for r in results),
         learner_steps=steps, engine_commands=commands,

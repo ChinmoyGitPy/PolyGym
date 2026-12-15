@@ -76,7 +76,7 @@ class GameResult:
 def play_game(seats: Sequence, tribes: Sequence = None, seed: int = 0, *, map_width: int = 11,
               map_preset: str = "lakes", game_mode: str = "domination", max_turns: int = 50,
               obs_format: str = "onehot", replay=None, max_commands_per_turn: int = 2000,
-              backend: str = "python") -> GameResult:
+              backend: str = "auto") -> GameResult:
     """Play one game. `seats`: a player spec per seat (seat 0 moves first). `tribes`: one per seat (default
     Imperius vs Bardur for two seats, "random_regular" otherwise). `replay`: a path ending in .html or .json, or
     a `ReplayRecorder`, to record the game for the viewer. `obs_format` must match what model players were
@@ -105,7 +105,7 @@ def play_game(seats: Sequence, tribes: Sequence = None, seed: int = 0, *, map_wi
     eng.reset(seed)
     if driven_bot:
         level = seats[0].split(":")[1] if ":" in seats[0] else "normal"
-        eng._state.player(1).handicap = HANDICAP_BY_DIFFICULTY[level]
+        eng.set_handicap(1, HANDICAP_BY_DIFFICULTY[level])
     if recorder is not None:
         recorder.start(eng._state)
         for p, s in zip(recorder.players, seats):

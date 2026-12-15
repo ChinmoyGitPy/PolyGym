@@ -74,7 +74,7 @@ class PolytopiaEnv(gym.Env):
                  map_width: int = 11, map_preset="lakes", game_mode="domination", learner_seat: int = 0,
                  opponents="random", reward_mode: str = "score", max_turns: int = 50,
                  invalid_action: str = "raise", obs_format: str = "onehot", mask_in_obs: bool = False,
-                 render_mode: Optional[str] = None, backend: str = "python"):
+                 render_mode: Optional[str] = None, backend: str = "auto"):
         """
         tribes: tribe per seat, or "random" / "random_regular" (with n_players) for a fresh draw each reset.
         opponents: for every other seat (or a list, one per other seat): "bot", "bot:easy|normal|hard|crazy"
