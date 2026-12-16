@@ -7,8 +7,8 @@ Built in:
 - `ObservationPolicy(fn)`: adapts `fn(obs, mask) -> int` (what an RL agent sees) to a policy.
 - `SB3Policy(model)`: a trained Stable-Baselines3 / sb3-contrib model (MaskablePPO, PPO, DQN, ...).
 - `OpponentPool([...])`: picks one policy per episode (self-play against past snapshots).
-- `load_policy(spec)`: turns a spec into a policy: "random", "passive", "sb3:path/to/model.zip", a model
-  object with `.predict`, or a callable.
+- `load_policy(spec)`: turns a spec into a policy: "random", "passive", "sb3:path/to/model.zip",
+  "llm[:<model>[:<effort>]]" (a Claude player, see polygym/llm), a model object with `.predict`, or a callable.
 
 The game's own AI is not a policy object: give a seat "bot" / "bot:easy|normal|hard|crazy" and the engine
 runs it internally (as a compiled backend would).
@@ -185,9 +185,18 @@ class OpponentPool:
         return self.current(engine, player_id)
 
 
+def _llm_policy(spec):
+    """'llm' | 'llm:<model>' | 'llm:<model>:<effort>' -> a Claude player (polygym.llm)."""
+    from .llm import DEFAULT_MODEL, AnthropicLLM, LLMPolicy
+    parts = spec.split(":")
+    model = parts[1] if len(parts) > 1 and parts[1] else DEFAULT_MODEL
+    kwargs = {"effort": parts[2]} if len(parts) > 2 and parts[2] else {}
+    return LLMPolicy(AnthropicLLM(model, **kwargs))
+
+
 def load_policy(spec):
-    """'random' | 'passive' | 'sb3:<path>' | a model with .predict | a callable policy -> policy. Policies
-    made from a string carry it as `.name`."""
+    """'random' | 'passive' | 'sb3:<path>' | 'llm[:<model>[:<effort>]]' | a model with .predict | a callable
+    policy -> policy. Policies made from a string carry it as `.name`."""
     if spec is None or spec == "random":
         pol = RandomPolicy()
     elif spec == "passive":
@@ -196,6 +205,8 @@ def load_policy(spec):
         pol = SB3Policy.load(spec[4:])
     elif isinstance(spec, str) and spec.endswith(".zip"):
         pol = SB3Policy.load(spec)
+    elif isinstance(spec, str) and (spec == "llm" or spec.startswith("llm:")):
+        pol = _llm_policy(spec)
     else:
         pol = None
     if pol is not None:
@@ -206,7 +217,7 @@ def load_policy(spec):
     if callable(spec):
         return spec
     raise ValueError(f"unknown policy {spec!r} (use 'random', 'passive', 'bot[:difficulty]', 'sb3:<model.zip>', "
-                     "a trained model or a callable)")
+                     "'llm[:<model>]', a trained model or a callable)")
 
 
 make_policy = load_policy

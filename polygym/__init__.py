@@ -6,6 +6,7 @@
     polygym.envs      RL environments built only on that API ("PolyGym-v0", PettingZoo AEC)
     polygym.policies  baselines and adapters (trained models, opponent pools) that can play a seat
     polygym.arena     matches, evaluation and round robins between agents and bots
+    polygym.llm       the game as text and LLM players (Claude built in)
     polygym.viz       replay recorder and the HTML viewer
 """
 __version__ = "0.3.0"

@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
 license = "MIT"
-keywords = ["reinforcement-learning", "gymnasium", "pettingzoo", "polytopia", "strategy-game", "multi-agent"]
+keywords = ["reinforcement-learning", "gymnasium", "pettingzoo", "polytopia", "strategy-game", "multi-agent", "llm"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Intended Audience :: Science/Research",
@@ -25,8 +25,9 @@ Repository = "https://github.com/ChinmoyGitPy/PolyGym"
 [project.optional-dependencies]
 rl = ["gymnasium>=1.0", "pettingzoo>=1.24"]
 train = ["gymnasium>=1.0", "pettingzoo>=1.24", "sb3-contrib>=2.3"]
+llm = ["anthropic>=0.84"]
 test = ["pytest>=7", "psutil>=5"]
-all = ["gymnasium>=1.0", "pettingzoo>=1.24", "sb3-contrib>=2.3", "pytest>=7", "psutil>=5"]
+all = ["gymnasium>=1.0", "pettingzoo>=1.24", "sb3-contrib>=2.3", "anthropic>=0.84", "pytest>=7", "psutil>=5"]
 
 [project.scripts]
 polygym-arena = "polygym.arena:main"
