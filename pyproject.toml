@@ -4,23 +4,40 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "polygym"
-version = "0.3.0"
+dynamic = ["version"]
 description = "Reinforcement-learning environments for The Battle of Polytopia: a headless rules engine, Gymnasium and PettingZoo envs, built-in bots, an arena and a replay viewer"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Chinmoy Majumder" }]
 keywords = ["reinforcement-learning", "gymnasium", "pettingzoo", "polytopia", "strategy-game", "multi-agent", "llm"]
 classifiers = [
-    "Programming Language :: Python :: 3",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: C++",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Games/Entertainment :: Turn Based Strategy",
 ]
 
 [project.urls]
+Homepage = "https://github.com/ChinmoyGitPy/PolyGym"
+Documentation = "https://github.com/ChinmoyGitPy/PolyGym#readme"
 Repository = "https://github.com/ChinmoyGitPy/PolyGym"
+Issues = "https://github.com/ChinmoyGitPy/PolyGym/issues"
+Changelog = "https://github.com/ChinmoyGitPy/PolyGym/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 rl = ["gymnasium>=1.0", "pettingzoo>=1.24"]
@@ -33,12 +50,23 @@ all = ["gymnasium>=1.0", "pettingzoo>=1.24", "sb3-contrib>=2.3", "anthropic>=0.8
 polygym-arena = "polygym.arena:main"
 polygym-replay = "polygym.viz.__main__:main"
 
+[tool.setuptools.dynamic]
+version = { attr = "polygym.__version__" }
+
 [tool.setuptools.packages.find]
 include = ["polygym*"]
 
 [tool.setuptools.package-data]
 "polygym.engine" = ["data/*.json"]
 "polygym.viz" = ["viewer.html"]
+
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
+skip = "*-win32 *_i686 *-musllinux_*"
+build-verbosity = 1
+# The extension is optional in setup.py so that a source install never fails; a wheel without it would be a
+# slow pure-Python wheel with a platform tag, so every wheel must prove the C++ engine is inside.
+test-command = "python -c \"import polygym, sys; assert polygym.cpp_available(), 'C++ engine missing from wheel'; print('C++ engine OK', polygym.__version__)\" && polygym-arena bot:hard random --games 1 --turns 10"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

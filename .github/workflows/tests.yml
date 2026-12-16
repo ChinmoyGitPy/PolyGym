@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install (builds the C++ engine)
+        run: pip install -e ".[rl,test]"
+      - name: C++ engine built
+        run: python -c "import polygym; assert polygym.cpp_available(), 'C++ engine did not build'"
+      # The C++/Python parity tests run here, so they cover every OS and compiler the wheels are built with.
+      - name: Test
+        run: python -m pytest -q

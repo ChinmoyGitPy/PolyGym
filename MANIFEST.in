@@ -1,3 +1,12 @@
 # C++ engine sources (built into polygym._core by setup.py)
 recursive-include cpp *.hpp *.cpp *.inc *.py *.bat
 include setup.py
+include CHANGELOG.md
+
+# The test suite, so downstream packagers can test the sdist
+recursive-include tests *.py *.txt
+
+# Local build products never belong in the sdist
+global-exclude *.py[cod] __pycache__ *.pyd *.so *.dll *.dylib
+prune build
+prune dist
