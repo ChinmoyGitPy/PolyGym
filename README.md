@@ -1,28 +1,46 @@
-# PolyGym
+<p align="center">
+  <img src="docs/assets/banner.png" alt="PolyGym: reinforcement learning for The Battle of Polytopia" width="100%">
+</p>
 
-**Reinforcement-learning environments for _The Battle of Polytopia_.**
+<p align="center">
+  <a href="#installation"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
+  <a href="#how-the-environment-works"><img alt="Gymnasium" src="https://img.shields.io/badge/Gymnasium-PolyGym--v0-0081a5"></a>
+  <a href="#4-multi-agent-training-with-pettingzoo"><img alt="PettingZoo" src="https://img.shields.io/badge/PettingZoo-AEC-6f42c1"></a>
+  <a href="#performance"><img alt="C++17 engine" src="https://img.shields.io/badge/engine-C%2B%2B17-00599c?logo=cplusplus&logoColor=white"></a>
+  <a href="#letting-language-models-play"><img alt="LLM agents" src="https://img.shields.io/badge/LLM%20agents-Claude-d97757?logo=anthropic&logoColor=white"></a>
+</p>
 
-PolyGym is a headless, deterministic re-implementation of Polytopia's rules (game version 124, GameLogicData
-v28) packaged for RL research. You can train agents with any Gymnasium or PettingZoo library, pit them against
-the game's own AI or against each other, and watch the games in a browser.
+<p align="center">
+  <b>A headless, deterministic re-implementation of Polytopia's rules for reinforcement-learning research.</b><br>
+  Train agents with any Gymnasium or PettingZoo library, play them against the game's own AI, each other or a<br>
+  language model, and watch every game in your browser.
+</p>
 
-- **Faithful rules.** Combat, movement, fog of war, economy, the tech tree, diplomacy, every victory rule and
-  all 16 tribes, including the special tribes' mechanics. Checked against 2,523 vectors recorded from the
-  game's own code and against spec-cited rule tests.
-- **Standard APIs.** A Gymnasium env (`PolyGym-v0`) for one learner, and a PettingZoo AEC env for self-play and
-  multi-agent training. Both pass the official API checkers.
-- **Action masking built in.** One flat `Discrete` action space with a legality mask, ready for
-  `MaskablePPO`.
-- **Real opponents.** The game's built-in AI, ported in full, at four difficulties. There are also random and
-  passive baselines, and any trained model can take a seat.
-- **An arena.** Head-to-head matches, win-rate evaluation and round-robin tournaments, from Python or the
-  command line.
-- **A replay viewer.** Any game becomes a single self-contained HTML page with a low-poly map, per-player fog,
-  tech trees and score charts.
-- **Reproducible.** One seed fixes the whole game, and the same seed and actions give the same game, byte for
-  byte.
-- **Fast.** The engine and the built-in AI are also implemented in C++ (`polygym._core`), used automatically
-  when it is built: 40 to 120 times the speed of the pure-Python engine, with identical games.
+<p align="center">
+  <img src="docs/assets/gameplay.gif" alt="Four built-in bots play a 30-turn game, shown in PolyGym's replay viewer" width="92%">
+  <br>
+  <sub>A real game: four built-in bots (hard) on a 14×14 Continents map, played back in the replay viewer.
+  <code>python scripts/make_readme_assets.py</code> recreates it.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><b>🎯 Faithful rules</b><br>Game version 124: combat, movement, fog of war, economy, tech, diplomacy, every victory rule and all 16 tribes. Checked against 2,523 vectors recorded from the game's own code.</td>
+    <td width="33%" valign="top"><b>⚡ Fast</b><br>The engine and the AI also run in C++: 40 to 120 times the Python engine's speed, with identical games. About 43,000 steps per second on one core.</td>
+    <td width="33%" valign="top"><b>🧩 Standard APIs</b><br>A Gymnasium env for one learner and a PettingZoo AEC env for self-play, with a flat action space and legality mask ready for <code>MaskablePPO</code>.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>🤖 Real opponents</b><br>The game's built-in AI, ported in full, at four difficulties, plus random and passive baselines. Any trained model can take a seat.</td>
+    <td valign="top"><b>🏟️ Arena</b><br>Head-to-head matches, win-rate evaluation and round-robin tournaments, from Python or the command line.</td>
+    <td valign="top"><b>💬 LLM agents</b><br>The game as text, so a language model can play: Claude is built in, and any other model plugs in with one function.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>🎬 Replay viewer</b><br>Any game becomes one self-contained HTML page: a low-poly map, per-player fog, tech trees and score charts.</td>
+    <td valign="top"><b>🔁 Reproducible</b><br>One seed fixes the whole game; the same seed and actions give the same game, byte for byte, on either engine.</td>
+    <td valign="top"><b>🧪 Tested</b><br>Spec-cited rule tests, whole-game invariants, and the C++ engine checked against Python step by step over 150,000 steps.</td>
+  </tr>
+</table>
 
 > PolyGym is an independent, unofficial research project. It is not affiliated with or endorsed by Midjiwan
 > AB, the developer of _The Battle of Polytopia_. See [Legal](#legal).
@@ -38,13 +56,14 @@ the game's own AI or against each other, and watch the games in a browser.
 5. [Playing agents against each other](#playing-agents-against-each-other)
 6. [Watching games](#watching-games)
 7. [Baseline opponents](#baseline-opponents)
-8. [Performance](#performance)
-9. [The engine API](#the-engine-api)
-10. [How correctness is checked](#how-correctness-is-checked)
-11. [Project layout](#project-layout)
-12. [Status and limitations](#status-and-limitations)
-13. [Development](#development)
-14. [Legal](#legal)
+8. [Letting language models play](#letting-language-models-play)
+9. [Performance](#performance)
+10. [The engine API](#the-engine-api)
+11. [How correctness is checked](#how-correctness-is-checked)
+12. [Project layout](#project-layout)
+13. [Status and limitations](#status-and-limitations)
+14. [Development](#development)
+15. [Legal](#legal)
 
 ---
 
@@ -73,6 +92,7 @@ Pick the extras you need:
 | _(none)_ | `numpy` | the engine, the arena against built-in bots, the replay viewer |
 | `rl` | `gymnasium`, `pettingzoo` | the Gymnasium and PettingZoo environments |
 | `train` | `rl` + `sb3-contrib` (Stable-Baselines3, PyTorch) | the training examples, loading trained models |
+| `llm` | `anthropic` | letting Claude play ([Letting language models play](#letting-language-models-play)) |
 | `test` | `pytest`, `psutil` | running the test suite and the sanity check |
 | `all` | everything above | development |
 
@@ -439,6 +459,55 @@ polygym-arena bot:crazy bot:hard bot:normal bot:easy random passive --games 10 -
 
 ---
 
+## Letting language models play
+
+[`polygym.llm`](polygym/llm) turns the game into text so that a language model can take a seat. At each
+decision the model reads the game from its side (economy, a text map, its cities and units, visible enemies,
+opponents) and a numbered list of its legal actions, each described with the numbers a player would look at
+(costs, the damage an attack would deal and take, what a tech unlocks). It answers with one action id and a
+short note to itself, which it sees again at its next decision. Fog of war applies as for any other player.
+
+Claude is built in. Install the extra and sign in (`ant auth login`, or set `ANTHROPIC_API_KEY`):
+
+```bash
+pip install -e ".[llm]"
+python -m polygym.llm --opponent bot:normal --turns 20 --replay llm_game.html   # watch one game
+polygym-arena llm bot:easy --games 4 --turns 20                                  # or any arena command
+```
+
+From Python, an LLM seat works anywhere a policy does: `play_game`, `evaluate`, `tournament`, and as an env
+opponent. Any other model works too: pass a function `llm(system, prompt) -> str` that returns JSON
+`{"action": <id>, "notes": "..."}` (a bare id is also accepted).
+
+```python
+from polygym.arena import play_game
+from polygym.llm import AnthropicLLM, LLMPolicy
+
+claude = LLMPolicy(AnthropicLLM(effort="low"), verbose=True)      # Claude Opus 5.5 by default
+play_game([claude, "bot:normal"], max_turns=20, replay="llm_game.html")
+
+my_model = LLMPolicy(lambda system, prompt: call_my_model(system, prompt))   # any LLM
+
+from polygym.llm import describe_state, format_actions                     # or build your own agent
+print(describe_state(engine, player_id), format_actions(engine, player_id))
+```
+
+| Seat spec | Player |
+|---|---|
+| `llm` | Claude Opus 5.5 (`claude-opus-5-5`) at medium effort |
+| `llm:<model>` | another Claude model, e.g. `llm:claude-sonnet-5-5` |
+| `llm:<model>:<effort>` | with an effort level: `low`, `medium`, `high`, `xhigh` or `max` |
+
+Each decision is one API request of about 1,000 to 3,000 input tokens, and a turn usually takes 5 to 20
+decisions, so a 20-turn game is a few hundred requests. Lower `effort` makes moves faster and cheaper.
+`max_actions_per_turn` (default 40) ends a turn that runs on. A reply that is not a legal id is asked again
+once, then the turn ends; failed calls and refusals end the turn too (counted in `policy.illegal` and
+`policy.errors`). The Claude adapter constrains replies to the expected JSON (structured outputs) and turns on
+the API's server-side fallback for declined requests (`AnthropicLLM(fallbacks=None)` turns it off). Token use is
+in `AnthropicLLM.usage`, and every decision with the model's reply in `LLMPolicy.log`.
+
+---
+
 ## Performance
 
 The engine exists twice: in C++ (`polygym._core`, built from [`cpp/src`](cpp/src)) and in pure Python
@@ -545,6 +614,7 @@ polygym/
     data/            game balance tables (GameLogicData v28) and enums
   envs/              Gymnasium env "PolyGym-v0" (gym_env.py) and PettingZoo AEC env (aec.py)
   policies.py        baselines and adapters: RandomPolicy, PassivePolicy, ObservationPolicy, SB3Policy, OpponentPool
+  llm/               the game as text, LLMPolicy and the Claude adapter; `python -m polygym.llm`
   arena.py           play_game, evaluate, tournament; `python -m polygym.arena`
   viz/               ReplayRecorder and the HTML viewer; `python -m polygym.viz`
 cpp/
