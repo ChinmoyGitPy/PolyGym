@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="PolyGym: reinforcement learning for The Battle of Polytopia" width="100%">
+  <img src="https://raw.githubusercontent.com/ChinmoyGitPy/PolyGym/main/docs/assets/banner.png" alt="PolyGym: reinforcement learning for The Battle of Polytopia" width="100%">
 </p>
 
 <p align="center">
   <a href="#installation"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
+  <a href="https://github.com/ChinmoyGitPy/PolyGym/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
   <a href="#how-the-environment-works"><img alt="Gymnasium" src="https://img.shields.io/badge/Gymnasium-PolyGym--v0-0081a5"></a>
   <a href="#4-multi-agent-training-with-pettingzoo"><img alt="PettingZoo" src="https://img.shields.io/badge/PettingZoo-AEC-6f42c1"></a>
   <a href="#performance"><img alt="C++17 engine" src="https://img.shields.io/badge/engine-C%2B%2B17-00599c?logo=cplusplus&logoColor=white"></a>
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/gameplay.gif" alt="Four built-in bots play a 30-turn game, shown in PolyGym's replay viewer" width="92%">
+  <img src="https://raw.githubusercontent.com/ChinmoyGitPy/PolyGym/main/docs/assets/gameplay.gif" alt="Four built-in bots play a 30-turn game, shown in PolyGym's replay viewer" width="92%">
   <br>
   <sub>A real game: four built-in bots (hard) on a 14×14 Continents map, played back in the replay viewer.
   <code>python scripts/make_readme_assets.py</code> recreates it.</sub>
@@ -69,7 +69,14 @@
 
 ## Installation
 
-PolyGym needs **Python 3.10 or newer**. It is installed from GitHub; it is not on PyPI yet.
+PolyGym needs **Python 3.10 or newer**. Install it from PyPI:
+
+```bash
+pip install "polygym[train]"
+```
+
+Prebuilt wheels include the C++ engine for Windows (x86-64), macOS (Intel and Apple silicon) and Linux (x86-64
+and ARM64). Or work from a clone:
 
 ```bash
 git clone https://github.com/ChinmoyGitPy/PolyGym.git
@@ -77,12 +84,6 @@ cd PolyGym
 python -m venv .venv
 # Windows: .venv\Scripts\activate      macOS / Linux: source .venv/bin/activate
 pip install -e ".[train]"
-```
-
-Or install straight from GitHub, without a clone:
-
-```bash
-pip install "polygym[train] @ git+https://github.com/ChinmoyGitPy/PolyGym.git"
 ```
 
 Pick the extras you need:
@@ -106,10 +107,11 @@ polygym-arena bot:hard random --games 2 --turns 10
 Installing also adds two commands: `polygym-arena` (the same as `python -m polygym.arena`) and `polygym-replay`
 (the same as `python -m polygym.viz`).
 
-**The C++ engine.** `pip install` also compiles the C++ engine when a C++17 compiler is available (Visual Studio
-Build Tools 2019 or newer on Windows, GCC or Clang elsewhere); `pybind11` is fetched automatically. Without a
-compiler the build skips it and PolyGym runs on the pure-Python engine, with the same results, only slower.
-Check which one you have, and rebuild it in a clone after changing `cpp/`:
+**The C++ engine.** The wheels on PyPI already contain it. Installing from source (a clone, or a platform with no
+prebuilt wheel) compiles it when a C++17 compiler is available (Visual Studio Build Tools 2019 or newer on Windows,
+GCC or Clang elsewhere); `pybind11` is fetched automatically. Without a compiler the build skips it and PolyGym
+runs on the pure-Python engine, with the same results, only slower. Check which one you have, and rebuild it in a
+clone after changing `cpp/`:
 
 ```bash
 python -c "import polygym; print('C++ engine:', polygym.cpp_available())"
@@ -140,7 +142,7 @@ while not done:
 print("turn", info["turn"], "score", info["score"], "winner", info["winner"])
 ```
 
-[`examples/quickstart.py`](examples/quickstart.py) is the same loop. It also prints what each action means
+[`examples/quickstart.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/examples/quickstart.py) is the same loop. It also prints what each action means
 (`env.unwrapped.describe_action(a)`) and an ASCII map (`render_mode="ansi"`).
 
 ---
@@ -160,7 +162,7 @@ commands, the opponents and Nature play until it is the learner's turn again or 
 ### Actions and masking
 
 The action space is `Discrete(n)`, a fixed layout of every command that could ever apply on this map size
-(documented in [`polygym/engine/codec.py`](polygym/engine/codec.py)). `n` is large (94,142 on an 11×11 map)
+(documented in [`polygym/engine/codec.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/polygym/engine/codec.py)). `n` is large (94,142 on an 11×11 map)
 but usually only 10 to 100 actions are legal. The mask is available in three ways:
 
 - `info["action_mask"]`, a bool array of length `n`;
@@ -279,7 +281,7 @@ Opponents can also be mixed per seat in multiplayer games, for example
 
 ### 3. Self-play
 
-[`examples/self_play.py`](examples/self_play.py) trains against a growing pool of the agent's own past
+[`examples/self_play.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/examples/self_play.py) trains against a growing pool of the agent's own past
 snapshots. The pool starts with random play, every `--snapshot-every` steps the current model joins it, and
 each episode draws an opponent from the pool. The pattern is:
 
@@ -305,11 +307,11 @@ env = aec_env(tribes=("imperius", "bardur", "oumaji"), controllers=("agent", "ag
 env.reset(seed=0)
 for agent in env.agent_iter():
     obs, reward, termination, truncation, info = env.last()    # obs = {"observation": ..., "action_mask": ...}
-    action = None if termination or truncation else my_policies[agent](obs)
+    action = None if termination or truncation else my_policies[agent](https://github.com/ChinmoyGitPy/PolyGym/blob/main/obs)
     env.step(action)
 ```
 
-See [`examples/multiagent_pettingzoo.py`](examples/multiagent_pettingzoo.py).
+See [`examples/multiagent_pettingzoo.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/examples/multiagent_pettingzoo.py).
 
 ### 5. Your own algorithm or network
 
@@ -427,7 +429,7 @@ The viewer has:
 - **Tech tree:** all 26 techs per tribe, with what each unlocks and the turn it was researched.
 - **Log:** a clickable history of every command, a sprite gallery, and tile details on hover.
 
-[`examples/four_tribes_demo.html`](examples/four_tribes_demo.html) is a recorded 70-turn, four-tribe bot
+[`examples/four_tribes_demo.html`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/examples/four_tribes_demo.html) is a recorded 70-turn, four-tribe bot
 game. The sprites are original artwork. They cover all units and buildings of the regular tribes; the special
 tribes' unique units are drawn as a generic marker.
 
@@ -461,7 +463,7 @@ polygym-arena bot:crazy bot:hard bot:normal bot:easy random passive --games 10 -
 
 ## Letting language models play
 
-[`polygym.llm`](polygym/llm) turns the game into text so that a language model can take a seat. At each
+[`polygym.llm`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/polygym/llm) turns the game into text so that a language model can take a seat. At each
 decision the model reads the game from its side (economy, a text map, its cities and units, visible enemies,
 opponents) and a numbered list of its legal actions, each described with the numbers a player would look at
 (costs, the damage an attack would deal and take, what a tech unlocks). It answers with one action id and a
@@ -506,12 +508,66 @@ once, then the turn ends; failed calls and refusals end the turn too (counted in
 the API's server-side fallback for declined requests (`AnthropicLLM(fallbacks=None)` turns it off). Token use is
 in `AnthropicLLM.usage`, and every decision with the model's reply in `LLMPolicy.log`.
 
+### Agents playing from a shell
+
+Coding agents (Claude Code and others) can also take a seat by running commands, one turn at a time. A session is
+a game saved to disk between commands; several agents can share one game, each waiting for its turn, and bots
+play inside the engine:
+
+```bash
+python -m polygym.llm.session new game.json --seats agent:me bot:crazy bot:crazy bot:crazy --turns 30
+python -m polygym.llm.session show game.json --seat 1      # your view (fog of war applies) and legal actions
+python -m polygym.llm.session act  game.json --seat 1 --notes "take the village" 84211 85547 152416
+python -m polygym.llm.session wait game.json --seat 1      # blocks until it is your turn again
+python -m polygym.llm.session replay game.json game.html   # the whole game in the replay viewer
+```
+
+`act` applies several action ids in order and stops at the first one that is no longer legal. Every action is
+logged, so `replay` rebuilds the game exactly.
+
+### Results so far: Claude against the built-in bots
+
+Claude models played through the shell interface above, each deciding every move itself from what the
+commands show (no scripts, no hidden information). All games: 4 tribes, 14×14 Lakes, Domination, cut off at turn
+30, the same map (seed 7), with Claude as Imperius moving first. One game per row, so these are anecdotes, not
+measurements.
+
+**One Claude model against three `bot:normal` AIs**
+
+| Model | Place | Score | Cities | Kills | Best bot |
+|---|---|---:|---:|---:|---|
+| Claude Opus 5.5 | **1st** | 13,640 | 8 | 47 | 3,650 (2 bots eliminated by Opus) |
+| Claude Sonnet 5.5 | **1st** | 6,165 | 4 | 33 | 5,755 |
+| Claude Haiku 5.5 | 2nd | 4,380 | 1 | 10 | 8,500 |
+
+**Opus, Sonnet, Haiku and one `bot:normal` in the same game:** Opus won by Domination on turn 28 (10,475 points,
+10 cities), eliminating Sonnet on turn 20 and Haiku and the bot on turn 28.
+
+**Claude Opus 5.5 at maximum effort against three `bot:crazy` AIs: Opus lost badly.**
+
+| Place | Player | Score | Cities | Kills |
+|---|---|---:|---:|---:|
+| 1st (winner) | bot:crazy (Oumaji) | 10,250 | 6 | 20 |
+| 2nd | bot:crazy (Xin-xi) | 6,340 | 5 | 44 |
+| 3rd | bot:crazy (Bardur) | 5,810 | 1 | 19 |
+| 4th, eliminated turn 28 | **Claude Opus 5.5 (max effort)** | 5,940 | 0 | 17 |
+
+Opus lost its capital on turn 13 after swapping its defender for a weaker archer, survived on one walled city by
+playing for score (embassies, the whole tech tree, monuments and parks) and even led on turn 27, then moved its
+defender out of the city to train a unit and lost the city, and the game, the next turn.
+
+**Why this matters.** A fairly experienced human Polytopia player beats the crazy bots most of the time. Today's
+strongest language model, at its highest effort, did not survive them. `bot:crazy` and `bot:normal` are the
+baselines to beat: an agent that shows clear dominance over them, across seeds and tribes, is a real result. If
+you build one (RL, search, an LLM agent or a mix), please share it.
+
+
 ---
 
 ## Performance
 
-The engine exists twice: in C++ (`polygym._core`, built from [`cpp/src`](cpp/src)) and in pure Python
-([`polygym/engine`](polygym/engine)). `make_engine`, the envs and the arena use the C++ engine when it is built
+The engine exists twice: in C++ (`polygym._core`, built from [`cpp/src`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/cpp/src)) and in pure Python
+([`polygym/engine`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/polygym/engine)). `make_engine`, the envs and the arena use the C++ engine when it is built
 (`backend="auto"`); pass `backend="python"` or `backend="cpp"` to choose. Both give the same games for the same
 config, seed and actions (see [How correctness is checked](#how-correctness-is-checked)).
 
@@ -536,7 +592,7 @@ training speed; the network updates are.
 ## The engine API
 
 The environments sit on a small, array-in/array-out interface
-([`polygym/engine/api.py`](polygym/engine/api.py)). You can also use it directly, for search-based agents
+([`polygym/engine/api.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/polygym/engine/api.py)). You can also use it directly, for search-based agents
 (MCTS), custom tooling or a new backend:
 
 ```python
@@ -573,7 +629,7 @@ same config, seed and actions give the same game, byte for byte.
 The rules were rebuilt from a detailed specification of the game's compiled logic, and are checked at four
 levels:
 
-- **Binary vectors** ([`tests/test_binary_vectors.py`](tests/test_binary_vectors.py)): 2,523 input/output
+- **Binary vectors** ([`tests/test_binary_vectors.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/tests/test_binary_vectors.py)): 2,523 input/output
   vectors recorded by emulating the game's own functions must match bit for bit. They cover hashing, the
   legacy .NET RNG, map-size rules, battle rounding, the capital placement tables, ocean generation and the
   scout's fog score.
@@ -586,14 +642,14 @@ levels:
   effects, and replays, `clone()` and `get_state`/`set_state` reproduce games exactly.
 - **External cross-check:** unit stats, and the damage of every pair of regular units at several health levels
   and defence bonuses (1,280 attacks), match the community wiki's published stats and damage formula exactly.
-- **C++ against Python** ([`tests/test_cpp_parity.py`](tests/test_cpp_parity.py),
-  [`scripts/cpp_parity.py`](scripts/cpp_parity.py)): the C++ engine is a line-by-line port, including .NET's
+- **C++ against Python** ([`tests/test_cpp_parity.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/tests/test_cpp_parity.py),
+  [`scripts/cpp_parity.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/scripts/cpp_parity.py)): the C++ engine is a line-by-line port, including .NET's
   unstable sort and every float32 rounding step, and is checked by playing both engines side by side and
   comparing the whole game after every step: every tile, unit and player, diplomacy, the bot's opinion caches,
   the action mask, both observation formats and the rendered map. During development this covered 700 games
   and 153,000 compared steps with random configs, special tribes, every preset and mode and bot seats at all
   four difficulties, plus 36 whole bot-vs-bot games, with no divergence. The C++ map generator was also compared with the
-  Python one on 5,014 maps ([`cpp/tests/compare_mapgen.py`](cpp/tests/compare_mapgen.py)). Replays recorded on
+  Python one on 5,014 maps ([`cpp/tests/compare_mapgen.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/cpp/tests/compare_mapgen.py)). Replays recorded on
   either engine are identical.
 
 ---
@@ -685,4 +741,4 @@ trademarks of their owners.
 - No game code, art or audio is included, and the viewer's sprites are original.
 - The reverse-engineering specification the engine was built from is not distributed with this repository.
 
-The code is released under the [MIT License](LICENSE).
+The code is released under the [MIT License](https://github.com/ChinmoyGitPy/PolyGym/blob/main/LICENSE).
