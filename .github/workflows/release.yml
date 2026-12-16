@@ -45,7 +45,11 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
           CIBW_ARCHS_MACOS: "x86_64 arm64"
+          CIBW_TEST_SKIP: "*-macosx_arm64"     # cross-compiled: cannot run on the Intel runner
       # Cross-compiled wheels cannot run their tests, so check every wheel for the C++ engine directly.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Every wheel contains the C++ engine
         shell: python
         run: |
