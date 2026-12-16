@@ -493,14 +493,16 @@ Bot opponents keep their bonus stars; learned agents never get any.
 | MaskablePPO, self-play (1M steps) | 80% / 0% | 4% / 14% | 0% / 42% | 0% / 100% | 0% / 100% |
 | MaskablePPO vs bots (1M steps) | 98% / 0% | 38% / 0% | 20% / 38% | 0% / 96% | 0% / 98% |
 | Behaviour cloning of the bot | 98% / 0% | 40% / 8% | 10% / 20% | 8% / 40% | 2% / 72% |
-| **Cloning + MaskablePPO (1M steps)** | **98% / 2%** | **76% / 14%** | **60% / 24%** | **36% / 50%** | **14% / 66%** |
+| Cloning + MaskablePPO (1M steps) | 98% / 2% | 76% / 14% | 60% / 24% | 36% / 50% | 14% / 66% |
+| **Cloning + MaskablePPO (2.5M steps)** | **100% / 0%** | **88% / 6%** | **70% / 14%** | **38% / 46%** | **16% / 64%** |
 | bot:normal | 100% / 0% | 74% / 6% | 56% / 8% | 30% / 20% | 6% / 46% |
 | bot:hard | 100% / 0% | 94% / 0% | 74% / 6% | 40% / 10% | 20% / 28% |
 | bot:crazy | 100% / 0% | 98% / 2% | 90% / 0% | 74% / 2% | 56% / 14% |
 
 PPO from scratch learns an economy but never learns to fight, and plateaus around `bot:easy`. Cloning the bot
-first, then fine-tuning with PPO, reaches about `bot:normal`'s level without its bonus stars. No learned agent
-yet comes close to `bot:crazy`, and none conquers the bots outright. Every run, the ablations, the method and
+first, then fine-tuning with PPO, reaches `bot:normal`'s level after 1M steps and comes close to `bot:hard` on
+won-or-led rates after 2.5M, without the bots' bonus stars (it is still eliminated more often than `bot:hard`).
+No learned agent yet comes close to `bot:crazy`, and none conquers the bots outright. Every run, the ablations, the method and
 how to reproduce it: [docs/rl_baselines.md](docs/rl_baselines.md).
 
 ---

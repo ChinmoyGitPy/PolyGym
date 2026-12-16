@@ -25,7 +25,8 @@ Each cell: **won or led on score at the cut-off / lost** (eliminated, or the opp
 | MaskablePPO vs bots, relative reward (1.25M) | 100% / 0% | 36% / 8% | 16% / 36% | 0% / 100% | 2% / 94% |
 | MaskablePPO vs bots (1M; best of 3M) | 98% / 0% | 38% / 0% | 20% / 38% | 0% / 96% | 0% / 98% |
 | Behaviour cloning of the expert (2M samples) | 98% / 0% | 40% / 8% | 10% / 20% | 8% / 40% | 2% / 72% |
-| **Cloning + MaskablePPO (1M)** | **98% / 2%** | **76% / 14%** | **60% / 24%** | **36% / 50%** | **14% / 66%** |
+| Cloning + MaskablePPO (1M) | 98% / 2% | 76% / 14% | 60% / 24% | 36% / 50% | 14% / 66% |
+| **Cloning + MaskablePPO (2.5M; best of 3M)** | **100% / 0%** | **88% / 6%** | **70% / 14%** | **38% / 46%** | **16% / 64%** |
 | Expert: the bot's decisions, no bonus stars | 100% / 0% | 66% / 2% | 42% / 12% | 24% / 18% | 6% / 48% |
 | bot:easy | 100% / 0% | 50% / 22% | 34% / 30% | 16% / 36% | 4% / 64% |
 | bot:normal | 100% / 0% | 74% / 6% | 56% / 8% | 30% / 20% | 6% / 46% |
@@ -47,8 +48,12 @@ Each cell: **won or led on score at the cut-off / lost** (eliminated, or the opp
    bots do.
 5. **Imitation first, then RL, works best.** Cloning the bot's decisions gives an agent that fights and
    conquers (28 outright wins against random) but builds less economy. PPO starting from that clone
-   reaches about `bot:normal`'s level on won-or-led rates, beats the expert it was cloned from, and was still
-   improving when its 1M steps ended. It does this without the bonus stars every bot opponent gets.
+   reaches about `bot:normal`'s level on won-or-led rates after 1M steps and beats the expert it was cloned
+   from. Continued to 3M steps (learning rate 1e-4), its best checkpoint (2.5M, chosen on held-out seeds) is
+   close to `bot:hard` on won-or-led rates (88 / 70 / 38 % against easy / normal / hard, where `bot:hard` scores
+   94 / 74 / 40 %), although it is eliminated more often than `bot:hard` is. It plays without the bonus stars
+   every bot opponent gets. The training reward swung between about 4.7 and 6.9 over those 2M steps, and the
+   final checkpoint was worse than the 2.5M one, so checkpoint selection matters.
 6. **It still does not conquer.** After PPO the agent plays for the lead at turn 30 rather than for
    elimination: 0 outright wins against the bots. The reward pays for score growth; a win bonus that
    matters, or longer games, is the obvious next experiment.
@@ -84,7 +89,8 @@ python scripts/ppo_baselines.py eval bot:normal --games 50                     #
 python scripts/ppo_baselines.py train ppo_mask_bots --timesteps 1000000        # MaskablePPO vs the bot mix
 python scripts/ppo_baselines.py bc bc_expert --samples 2000000                 # behaviour cloning
 python scripts/ppo_baselines.py train bc_ppo --init runs/baselines/bc_expert/model.zip --timesteps 1000000 --lr 1e-4
-python scripts/ppo_baselines.py eval runs/baselines/bc_ppo/model.zip --games 50
+python scripts/ppo_baselines.py train bc_ppo_long --init runs/baselines/bc_ppo/model.zip --timesteps 2000000 --lr 1e-4
+python scripts/ppo_baselines.py eval runs/baselines/bc_ppo_long/checkpoints/ppo_2501472_steps.zip --games 50
 python scripts/ppo_baselines.py table
 ```
 
