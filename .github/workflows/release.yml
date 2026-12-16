@@ -36,13 +36,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-24.04-arm builds aarch64 natively; macos-15-intel is Intel, macos-latest is Apple silicon.
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15-intel, macos-latest]
+        # ubuntu-24.04-arm builds aarch64 natively. The Intel Mac builds both macOS wheels (Apple silicon is
+        # cross-compiled): GitHub's Apple-silicon runners are often too busy to pick a job up at all.
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v7
       - uses: pypa/cibuildwheel@v4.4.0
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          CIBW_ARCHS_MACOS: "x86_64 arm64"
+      # Cross-compiled wheels cannot run their tests, so check every wheel for the C++ engine directly.
+      - name: Every wheel contains the C++ engine
+        shell: python
+        run: |
+          import glob, sys, zipfile
+          wheels = glob.glob("wheelhouse/*.whl")
+          missing = [w for w in wheels if not any(n.startswith("polygym/_core") for n in zipfile.ZipFile(w).namelist())]
+          print(len(wheels), "wheels")
+          sys.exit(f"no C++ engine in: {missing}" if missing or not wheels else 0)
       - uses: actions/upload-artifact@v7
         with:
           name: dist-wheels-${{ matrix.os }}

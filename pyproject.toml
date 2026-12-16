@@ -64,6 +64,8 @@ include = ["polygym*"]
 build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
 skip = "*-win32 *_i686 *-musllinux_*"
 build-verbosity = 1
+# Fail the build instead of producing a wheel without the C++ engine (see setup.py).
+environment = { POLYGYM_REQUIRE_CPP = "1" }
 # The extension is optional in setup.py so that a source install never fails; a wheel without it would be a
 # slow pure-Python wheel with a platform tag, so every wheel must prove the C++ engine is inside.
 test-command = "python -c \"import polygym, sys; assert polygym.cpp_available(), 'C++ engine missing from wheel'; print('C++ engine OK', polygym.__version__)\" && polygym-arena bot:hard random --games 1 --turns 10"

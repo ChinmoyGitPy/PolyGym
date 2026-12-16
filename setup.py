@@ -30,7 +30,9 @@ if os.environ.get("POLYGYM_NO_CPP", "") != "1":
             cxx_std=17,
             extra_compile_args=flags,
         )
-        ext.optional = True      # a failed compile leaves a working pure-Python install
+        # A failed compile leaves a working pure-Python install, except when building release wheels
+        # (POLYGYM_REQUIRE_CPP=1), where it must fail loudly.
+        ext.optional = os.environ.get("POLYGYM_REQUIRE_CPP", "") != "1"
         ext_modules.append(ext)
         cmdclass["build_ext"] = build_ext
 
