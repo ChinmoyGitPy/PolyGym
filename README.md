@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/polygym/"><img alt="PyPI" src="https://img.shields.io/pypi/v/polygym?logo=pypi&logoColor=white&color=3775A9"></a>
   <a href="#installation"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white"></a>
   <a href="https://github.com/ChinmoyGitPy/PolyGym/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
   <a href="#how-the-environment-works"><img alt="Gymnasium" src="https://img.shields.io/badge/Gymnasium-PolyGym--v0-0081a5"></a>
