@@ -348,7 +348,13 @@ def main(argv=None):
     p.add_argument("path")
     p.add_argument("out")
     p.set_defaults(fn=cmd_replay)
-    args = ap.parse_args(argv)
+    # Before Python 3.12, argparse gives `actions` (nargs="*") its empty match while it parses `path`, so ids written
+    # after --seat/--notes come back unparsed. Collect them here so `act PATH --seat 1 12 34` works on every version.
+    args, extra = ap.parse_known_args(argv)
+    if extra:
+        if args.cmd != "act" or not all(x.isdigit() for x in extra):
+            ap.error(f"unrecognized arguments: {' '.join(extra)}")
+        args.actions = list(args.actions) + [int(x) for x in extra]
     args.fn(args)
     return 0
 
