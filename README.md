@@ -57,14 +57,15 @@
 5. [Playing agents against each other](#playing-agents-against-each-other)
 6. [Watching games](#watching-games)
 7. [Baseline opponents](#baseline-opponents)
-8. [Letting language models play](#letting-language-models-play)
-9. [Performance](#performance)
-10. [The engine API](#the-engine-api)
-11. [How correctness is checked](#how-correctness-is-checked)
-12. [Project layout](#project-layout)
-13. [Status and limitations](#status-and-limitations)
-14. [Development](#development)
-15. [Legal](#legal)
+8. [Reinforcement-learning baselines](#reinforcement-learning-baselines)
+9. [Letting language models play](#letting-language-models-play)
+10. [Performance](#performance)
+11. [The engine API](#the-engine-api)
+12. [How correctness is checked](#how-correctness-is-checked)
+13. [Project layout](#project-layout)
+14. [Status and limitations](#status-and-limitations)
+15. [Development](#development)
+16. [Legal](#legal)
 
 ---
 
@@ -327,6 +328,23 @@ You need nothing beyond the observation and the mask:
 - **Fixed shapes.** A trained model only fits games with the same map width, number of players and
   `obs_format`. Loading it elsewhere raises a clear error.
 
+### 6. Training on a CPU
+
+The default `MultiInputPolicy` has one output per action id (94,142 on 11×11), about 35M weights, and trains at
+around 15 steps per second on a laptop CPU. `polygym.rl.MapPolicy` keeps the board's shape and scores only the
+legal actions (0.26M weights, 250–300 steps per second on the same CPU):
+
+```python
+from sb3_contrib import MaskablePPO
+from polygym.rl import MapPolicy, SparseMaskDictRolloutBuffer
+
+model = MaskablePPO(MapPolicy, venv, rollout_buffer_class=SparseMaskDictRolloutBuffer, n_steps=192,
+                    batch_size=512, learning_rate=3e-4, gamma=0.997, ent_coef=0.01)
+```
+
+`scripts/ppo_baselines.py` trains, clones the built-in bot, evaluates and tabulates; see
+[Reinforcement-learning baselines](#reinforcement-learning-baselines).
+
 ### Tips
 
 - Start small: 2 players, an 11×11 `lakes` or `continents` map, and `max_turns=20`–`30`.
@@ -459,6 +477,31 @@ beating `bot:crazy` is a strong result. To reproduce the table:
 ```bash
 polygym-arena bot:crazy bot:hard bot:normal bot:easy random passive --games 10 --turns 30
 ```
+
+---
+
+## Reinforcement-learning baselines
+
+First baselines on the standard task (2 players, 11×11 Lakes, Domination, 30 turns), all trained on one laptop
+CPU. Each cell: **won or led at the cut-off / lost**, over 50 evaluation games on seeds training never saw.
+Bot opponents keep their bonus stars; learned agents never get any.
+
+| Agent | random | bot:easy | bot:normal | bot:hard | bot:crazy |
+|---|---:|---:|---:|---:|---:|
+| Random legal moves | 46% / 0% | 0% / 58% | 0% / 96% | 0% / 98% | 0% / 100% |
+| PPO, no action mask | 0% / 0% | 0% / 0% | 0% / 8% | 0% / 92% | 0% / 96% |
+| MaskablePPO, self-play (1M steps) | 80% / 0% | 4% / 14% | 0% / 42% | 0% / 100% | 0% / 100% |
+| MaskablePPO vs bots (1M steps) | 98% / 0% | 38% / 0% | 20% / 38% | 0% / 96% | 0% / 98% |
+| Behaviour cloning of the bot | 98% / 0% | 40% / 8% | 10% / 20% | 8% / 40% | 2% / 72% |
+| **Cloning + MaskablePPO (1M steps)** | **98% / 2%** | **76% / 14%** | **60% / 24%** | **36% / 50%** | **14% / 66%** |
+| bot:normal | 100% / 0% | 74% / 6% | 56% / 8% | 30% / 20% | 6% / 46% |
+| bot:hard | 100% / 0% | 94% / 0% | 74% / 6% | 40% / 10% | 20% / 28% |
+| bot:crazy | 100% / 0% | 98% / 2% | 90% / 0% | 74% / 2% | 56% / 14% |
+
+PPO from scratch learns an economy but never learns to fight, and plateaus around `bot:easy`. Cloning the bot
+first, then fine-tuning with PPO, reaches about `bot:normal`'s level without its bonus stars. No learned agent
+yet comes close to `bot:crazy`, and none conquers the bots outright. Every run, the ablations, the method and
+how to reproduce it: [docs/rl_baselines.md](docs/rl_baselines.md).
 
 ---
 
