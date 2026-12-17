@@ -483,25 +483,27 @@ polygym-arena bot:crazy bot:hard bot:normal bot:easy random passive --games 10 -
 ## Reinforcement-learning baselines
 
 First baselines on the standard task (2 players, 11×11 Lakes, Domination, 30 turns), all trained on one laptop
-CPU. Each cell: **won or led at the cut-off / lost**, over 50 evaluation games on seeds training never saw.
-Bot opponents keep their bonus stars; learned agents never get any.
+CPU. Each cell: **won or led at the cut-off / lost**, over 50 evaluation games on seeds training never saw;
+rows over several training seeds give the mean and, in brackets, the range of the won-or-led rate. Bot opponents
+keep their bonus stars; learned agents never get any.
 
 | Agent | random | bot:easy | bot:normal | bot:hard | bot:crazy |
 |---|---:|---:|---:|---:|---:|
 | Random legal moves | 46% / 0% | 0% / 58% | 0% / 96% | 0% / 98% | 0% / 100% |
 | PPO, no action mask | 0% / 0% | 0% / 0% | 0% / 8% | 0% / 92% | 0% / 96% |
 | MaskablePPO, self-play (1M steps) | 80% / 0% | 4% / 14% | 0% / 42% | 0% / 100% | 0% / 100% |
-| MaskablePPO vs bots (1M steps) | 98% / 0% | 38% / 0% | 20% / 38% | 0% / 96% | 0% / 98% |
+| MaskablePPO vs bots (1M steps; mean of 2 seeds) | 98% / 1% | 29% (20–38) / 0% | 14% (8–20) / 25% | 0% / 92% | 0% / 98% |
 | Behaviour cloning of the bot | 98% / 0% | 40% / 8% | 10% / 20% | 8% / 40% | 2% / 72% |
-| Cloning + MaskablePPO (1M steps) | 98% / 2% | 76% / 14% | 60% / 24% | 36% / 50% | 14% / 66% |
-| **Cloning + MaskablePPO (2.5M steps)** | **100% / 0%** | **88% / 6%** | **70% / 14%** | **38% / 46%** | **16% / 64%** |
+| Cloning + MaskablePPO (1M steps; mean of 3 seeds) | 99% / 1% | 75% (72–76) / 9% | 50% (44–60) / 23% | 28% (16–36) / 51% | 11% (2–16) / 73% |
+| **Cloning + MaskablePPO (2.5M steps; 1 seed)** | **100% / 0%** | **88% / 6%** | **70% / 14%** | **38% / 46%** | **16% / 64%** |
 | bot:normal | 100% / 0% | 74% / 6% | 56% / 8% | 30% / 20% | 6% / 46% |
 | bot:hard | 100% / 0% | 94% / 0% | 74% / 6% | 40% / 10% | 20% / 28% |
 | bot:crazy | 100% / 0% | 98% / 2% | 90% / 0% | 74% / 2% | 56% / 14% |
 
-PPO from scratch learns an economy but never learns to fight, and plateaus around `bot:easy`. Cloning the bot
-first, then fine-tuning with PPO, reaches `bot:normal`'s level after 1M steps and comes close to `bot:hard` on
-won-or-led rates after 2.5M, without the bots' bonus stars (it is still eliminated more often than `bot:hard`).
+PPO from scratch learns an economy but never learns to fight, and plateaus below `bot:easy`. Cloning the bot
+first, then fine-tuning with PPO, reaches about `bot:normal`'s level after 1M steps (averaged over 3 seeds, with a
+wide spread against the stronger bots) and one longer run comes close to `bot:hard` on won-or-led rates after
+2.5M, without the bots' bonus stars (it is still eliminated more often than `bot:hard`).
 No learned agent yet comes close to `bot:crazy`, and none conquers the bots outright. Every run, the ablations, the method and
 how to reproduce it: [docs/rl_baselines.md](docs/rl_baselines.md).
 
