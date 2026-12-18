@@ -43,8 +43,10 @@
   </tr>
 </table>
 
-> PolyGym is an independent, unofficial research project. It is not affiliated with or endorsed by Midjiwan
-> AB, the developer of _The Battle of Polytopia_. See [Legal](#legal).
+> **This is an unofficial fan project, not developed by Midjiwan AB. All intellectual property rights to The Battle of Polytopia® belong to Midjiwan AB.**
+>
+> PolyGym is an independent, non-commercial research project. It is not affiliated with or endorsed by
+> Midjiwan AB, the developer of _The Battle of Polytopia_. See [Legal](#legal).
 
 ---
 
@@ -780,9 +782,11 @@ in `cpp/src`, and `scripts/cpp_parity.py` must report no divergence. If you chan
 
 ## Legal
 
-PolyGym is an independent, unofficial project made for research and education. It is not affiliated with,
-endorsed by or sponsored by Midjiwan AB. _The Battle of Polytopia_ and its tribe and unit names are
-trademarks of their owners.
+**This is an unofficial fan project, not developed by Midjiwan AB. All intellectual property rights to The Battle of Polytopia® belong to Midjiwan AB.**
+
+PolyGym is an independent, non-commercial project made for research and education. It is not affiliated
+with, endorsed by or sponsored by Midjiwan AB. _The Battle of Polytopia_ and its tribe and unit names are
+trademarks of Midjiwan AB.
 
 - The engine is an original re-implementation of the game's rules.
 - It ships the game's balance tables (`polygym/engine/data/`) so that the rules can be reproduced faithfully.
