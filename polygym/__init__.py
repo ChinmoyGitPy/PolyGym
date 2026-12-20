@@ -9,13 +9,14 @@
     polygym.llm       the game as text and LLM players (Claude built in)
     polygym.viz       replay recorder and the HTML viewer
 """
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .engine.api import EngineConfig, IllegalAction, PyEngine, cpp_available, derive_seed, make_engine
 from .engine.enums import GAME_VERSION, TribeType
 from .engine.game import Game, InvalidCommand
 from .engine.setup import create_game
 from .engine.state import GameRules, GameSettings, GameState
+from .engine.vec import VecEngine
 
-__all__ = ["__version__", "EngineConfig", "PyEngine", "make_engine", "cpp_available", "derive_seed", "IllegalAction", "Game", "InvalidCommand",
+__all__ = ["__version__", "EngineConfig", "PyEngine", "make_engine", "VecEngine", "cpp_available", "derive_seed", "IllegalAction", "Game", "InvalidCommand",
            "GameState", "GameSettings", "GameRules", "create_game", "TribeType", "GAME_VERSION"]

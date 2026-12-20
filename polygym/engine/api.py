@@ -6,10 +6,12 @@ of `PyEngine` with the same signatures, array shapes and dtypes, and give identi
 and seed. `CppEngine` (polygym/engine/cpp_backend.py, the C++ engine in cpp/src built as polygym._core) is such
 a backend; `make_engine(backend="auto")` picks it whenever it is built.
 
-Determinism: `reset(seed)` derives every random stream from that one integer (`derive_seed`). The game itself
-has two independent sources (spec 09 §7): the map generator's System.Random(mapSeed) and the stateless
-RandomHash = xxHash(GameState.Seed) behind ruins, scouts and bot noise. Both seeds, the random tribe draw and
-any env-side policy seeds come from `derive_seed(seed, stream)`, which is xxHash32 and therefore portable.
+Determinism: `reset(seed)` fixes the whole game from that one integer. The game itself has two independent sources
+(spec 09 §7): the map generator's System.Random(mapSeed) and the stateless RandomHash = xxHash(GameState.Seed)
+behind ruins, scouts and bot noise. As the reference engine does, `System.Random(seed)` draws the game's hash seed, then
+the candidate map seeds of the game's fairness loop (`setup.create_game_from_seed`), so a seed and tribes give that
+engine's new game. The random tribe draw and any env-side policy seeds come from `derive_seed(seed, stream)`,
+which is xxHash32 and therefore portable.
 """
 import pickle
 from dataclasses import dataclass, field
@@ -24,7 +26,7 @@ from .enums import NATURE_PLAYER_ID, GameMode, GameStateState, MapPreset, TribeT
 from .game import Game, InvalidCommand
 from .observation import observe, observation_shapes, render_ascii
 from .primitives import XXHash
-from .setup import minimum_map_size
+from .setup import PLAYER_DEFAULT_HANDICAP, create_game_from_seed, minimum_map_size
 from .state import GameSettings
 
 PLAYABLE_TRIBES = tuple(t for t in TribeType if t.value >= 2)
@@ -34,7 +36,9 @@ HANDICAP_BY_DIFFICULTY = {"easy": 0, "normal": 1, "hard": 2, "crazy": 4, "frozen
 MAX_BOT_COMMANDS_PER_ADVANCE = 50000
 MAX_PLAYERS = len(PLAYABLE_TRIBES)                 # 16, one per tribe
 
-# Seed streams for derive_seed (fixed numbers: part of the reproducibility contract).
+# Seed streams for derive_seed (fixed numbers: part of the reproducibility contract). STREAM_MAP and STREAM_GAME are
+# no longer drawn (the map and game seeds come from System.Random(seed), as the reference engine draws them) but stay
+# reserved so the other streams keep their numbers.
 STREAM_MAP, STREAM_GAME, STREAM_TRIBES, STREAM_POLICY = 1, 2, 3, 100
 
 
@@ -71,9 +75,10 @@ def resolve_config(config: "EngineConfig"):
 
 
 def controller_handicap(controller: str) -> int:
-    """The handicap a seat plays with: 0 for agents, the difficulty's for bots ("bot" = normal)."""
+    """The handicap a seat plays with: the player default (1) for agents, as for a human player, and the
+    difficulty's for bots ("bot" = normal): easy 0, normal 1, hard 2, crazy 4."""
     if controller == "agent":
-        return 0
+        return PLAYER_DEFAULT_HANDICAP
     return HANDICAP_BY_DIFFICULTY[controller.split(":")[1] if ":" in controller else "normal"]
 
 
@@ -167,8 +172,8 @@ class PyEngine:
         handicaps = [controller_handicap(c) for c in self._controllers]
         settings = GameSettings(game_mode=_enum(GameMode, self.config.game_mode),
                                 map_preset=_enum(MapPreset, self.config.map_preset), map_width=self._width)
-        self._game = Game.new(tribes, map_seed=derive_seed(seed, STREAM_MAP), seed=derive_seed(seed, STREAM_GAME),
-                              settings=settings)
+        # the reference engine's seeding (reset.rs): the same seed and tribes give its game
+        self._game = Game(create_game_from_seed(tribes, seed & 0xFFFFFFFF, settings))
         self._game.listeners = self._listeners
         for pid, c in zip(self.player_ids, self._controllers):
             p = self._game.state.player(pid)

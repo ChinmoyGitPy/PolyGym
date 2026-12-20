@@ -4,8 +4,8 @@
     python cpp/tools/gen_tables.py --check    # exit 1 if the generated files are out of date
 
 The C++ engine reads nothing at run time: enums.json and game_logic_data_v28.json are compiled in. The tables
-are emitted from `polygym.engine.gamedata.DATA` (not from the JSON directly) so that every derived field (the
-movement terrain fallback, list orders, overrides) is exactly what the Python engine uses. Every list keeps its
+are emitted from `polygym.engine.gamedata.DATA` (not from the JSON directly) so that every derived field (list
+orders, overrides) is exactly what the Python engine uses. Every list keeps its
 Python order, because iteration order decides tie-breaks in the rules and the bot.
 """
 import argparse

@@ -28,7 +28,7 @@
 <table>
   <tr>
     <td width="33%" valign="top"><b>🎯 Faithful rules</b><br>Game version 124: combat, movement, fog of war, economy, tech, diplomacy, every victory rule and all 16 tribes. Checked against 2,523 vectors recorded from the game's own code.</td>
-    <td width="33%" valign="top"><b>⚡ Fast</b><br>The engine and the AI also run in C++: 40 to 120 times the Python engine's speed, with identical games. About 43,000 steps per second on one core.</td>
+    <td width="33%" valign="top"><b>⚡ Fast</b><br>The engine and the AI also run in C++: over 130 times the Python engine's speed, with identical games. About 55,000 steps per second on one core, and 400,000 with <code>VecEngine</code> on a 6-core CPU.</td>
     <td width="33%" valign="top"><b>🧩 Standard APIs</b><br>A Gymnasium env for one learner and a PettingZoo AEC env for self-play, with a flat action space and legality mask ready for <code>MaskablePPO</code>.</td>
   </tr>
   <tr>
@@ -58,8 +58,8 @@
 4. [Training your own agent](#training-your-own-agent)
 5. [Playing agents against each other](#playing-agents-against-each-other)
 6. [Watching games](#watching-games)
-7. [Baseline opponents](#baseline-opponents)
-8. [Reinforcement-learning baselines](#reinforcement-learning-baselines)
+7. [Built-in opponents](#built-in-opponents)
+8. [Baselines](#baselines)
 9. [Letting language models play](#letting-language-models-play)
 10. [Performance](#performance)
 11. [The engine API](#the-engine-api)
@@ -172,6 +172,9 @@ but usually only 10 to 100 actions are legal. The mask is available in three way
 - `info["action_mask"]`, a bool array of length `n`;
 - `env.unwrapped.action_masks()`, which `sb3-contrib`'s `MaskablePPO` calls automatically;
 - inside the observation under `"action_mask"`, if you pass `mask_in_obs=True`.
+
+An agent that only needs the legal actions, not the whole mask, can call `env.unwrapped.legal_actions()`: the
+sorted legal action ids, far cheaper than `np.flatnonzero(info["action_mask"])` over a mask that long.
 
 An illegal action raises `IllegalAction` by default, which catches agent bugs early. Set
 `invalid_action="end_turn"` to play end turn instead, or `"penalty"` to give a reward of -0.1 and leave the
@@ -319,7 +322,9 @@ for agent in env.agent_iter():
     env.step(action)
 ```
 
-See [`examples/multiagent_pettingzoo.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/examples/multiagent_pettingzoo.py).
+See [`examples/multiagent_pettingzoo.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/examples/multiagent_pettingzoo.py). The mask is int8, as PettingZoo's convention
+asks; take the legal ids with `np.flatnonzero(obs["action_mask"] == 1)`, which NumPy runs over a bool array
+about ten times faster than over the int8 mask itself.
 
 ### 5. Your own algorithm or network
 
@@ -348,8 +353,8 @@ model = MaskablePPO(MapPolicy, venv, rollout_buffer_class=SparseMaskDictRolloutB
                     batch_size=512, learning_rate=3e-4, gamma=0.997, ent_coef=0.01)
 ```
 
-`scripts/ppo_baselines.py` trains, clones the built-in bot, evaluates and tabulates; see
-[Reinforcement-learning baselines](#reinforcement-learning-baselines).
+`scripts/ppo_baselines.py` trains, clones the built-in bot, evaluates and tabulates; its results are in
+[baselines.md](baselines.md).
 
 ### Tips
 
@@ -460,60 +465,30 @@ tribes' unique units are drawn as a generic marker.
 
 ---
 
-## Baseline opponents
+## Built-in opponents
 
 The built-in bot is a full port of the game's AI (spec 08). Difficulty sets the bot's handicap, as in the
-game: `easy` < `normal` < `hard` < `crazy`. For reference, here is how the baselines fare against each other
-under the arena's defaults (2 players, Imperius vs Bardur, 11×11 Lakes, domination, 30-turn cut-off, seats
-alternating, 10 games per pairing). Each cell is the share of games the row player won or led at the cut-off:
-
-| row vs column | bot:crazy | bot:hard | bot:normal | bot:easy | random | passive |
-|---|---:|---:|---:|---:|---:|---:|
-| **bot:crazy** | – | 80% | 90% | 90% | 100% | 100% |
-| **bot:hard** | 20% | – | 80% | 100% | 100% | 100% |
-| **bot:normal** | 10% | 20% | – | 80% | 100% | 100% |
-| **bot:easy** | 10% | 0% | 20% | – | 100% | 100% |
-| **random** | 0% | 0% | 0% | 0% | – | 100% |
-| **passive** | 0% | 0% | 0% | 0% | 0% | – |
-
-Every bot beats random play outright most of the time within 30 turns: `crazy` 10/10, `hard` 10/10, `normal`
-9/10, `easy` 4/10. Beating `bot:easy` consistently is a sensible first milestone for a learned agent;
-beating `bot:crazy` is a strong result. To reproduce the table:
+game: `easy` < `normal` < `hard` < `crazy`. Together with `random` (uniform over legal actions, ending the turn
+with probability 0.1) and `passive` (always ends its turn), they are the opponents every agent is measured against.
+To see how they fare against each other:
 
 ```bash
 polygym-arena bot:crazy bot:hard bot:normal bot:easy random passive --games 10 --turns 30
 ```
 
+Recorded results are in [baselines.md](baselines.md).
+
 ---
 
-## Reinforcement-learning baselines
+## Baselines
 
-First baselines on the standard task (2 players, 11×11 Lakes, Domination, 30 turns), all trained on one laptop
-CPU. Each cell: **won or led at the cut-off / lost**, over 50 evaluation games on seeds training never saw;
-rows over several training seeds give the mean and, in brackets, the range of the won-or-led rate. Bot opponents
-keep their bonus stars; learned agents never get any.
+Baseline results and test measurements are kept per release in **[baselines.md](baselines.md)**: the agents
+measured against the built-in opponents, the opponents against each other, language models against the bots, and
+the release's correctness and speed tests.
 
-| Agent | random | bot:easy | bot:normal | bot:hard | bot:crazy |
-|---|---:|---:|---:|---:|---:|
-| Random legal moves | 46% / 0% | 0% / 58% | 0% / 96% | 0% / 98% | 0% / 100% |
-| PPO, no action mask | 0% / 0% | 0% / 0% | 0% / 8% | 0% / 92% | 0% / 96% |
-| MaskablePPO, self-play (1M steps) | 80% / 0% | 4% / 14% | 0% / 42% | 0% / 100% | 0% / 100% |
-| MaskablePPO vs bots (1M steps; mean of 2 seeds) | 98% / 1% | 29% (20–38) / 0% | 14% (8–20) / 25% | 0% / 92% | 0% / 98% |
-| Behaviour cloning of the bot | 98% / 0% | 40% / 8% | 10% / 20% | 8% / 40% | 2% / 72% |
-| Cloning + MaskablePPO (1M steps; mean of 3 seeds) | 99% / 1% | 75% (72–76) / 9% | 50% (44–60) / 23% | 28% (16–36) / 51% | 11% (2–16) / 73% |
-| **Cloning + MaskablePPO (2.5M steps; 1 seed)** | **100% / 0%** | **88% / 6%** | **70% / 14%** | **38% / 46%** | **16% / 64%** |
-| bot:normal | 100% / 0% | 74% / 6% | 56% / 8% | 30% / 20% | 6% / 46% |
-| bot:hard | 100% / 0% | 94% / 0% | 74% / 6% | 40% / 10% | 20% / 28% |
-| bot:crazy | 100% / 0% | 98% / 2% | 90% / 0% | 74% / 2% | 56% / 14% |
-
-PPO from scratch learns an economy but never learns to fight, and plateaus below `bot:easy`. Cloning the bot
-first, then fine-tuning with PPO, reaches about `bot:normal`'s level after 1M steps (averaged over 3 seeds, with a
-wide spread against the stronger bots) and one longer run comes close to `bot:hard` on won-or-led rates after
-2.5M, without the bots' bonus stars (it is still eliminated more often than `bot:hard`).
-No learned agent yet comes close to `bot:crazy`, and none conquers the bots outright. Every run, the ablations, the method and
-how to reproduce it: [docs/rl_baselines.md](docs/rl_baselines.md). These agents were trained and evaluated with
-the observation of 0.3.0, which also showed some things the game hides from a player (see the
-[changelog](CHANGELOG.md)); they have not been retrained on the corrected observation yet.
+The v0.3.0 baselines there were made with v0.3.0's slower engine and envs and an observation that was not
+faithful to a human player's (it also showed things the game hides from a player), so they do not carry over to
+v0.4.0. The v0.4.0 baselines will be run on the new engine and observation and added to baselines.md.
 
 ---
 
@@ -581,42 +556,8 @@ python -m polygym.llm.session replay game.json game.html   # the whole game in t
 `act` applies several action ids in order and stops at the first one that is no longer legal. Every action is
 logged, so `replay` rebuilds the game exactly.
 
-### Results so far: Claude against the built-in bots
-
-Claude models played through the shell interface above, each deciding every move itself from what the
-commands show (no scripts, no hidden information). All games: 4 tribes, 14×14 Lakes, Domination, cut off at turn
-30, the same map (seed 7), with Claude as Imperius moving first. One game per row, so these are anecdotes, not
-measurements.
-
-**One Claude model against three `bot:normal` AIs**
-
-| Model | Place | Score | Cities | Kills | Best bot |
-|---|---|---:|---:|---:|---|
-| Claude Opus 5.5 | **1st** | 13,640 | 8 | 47 | 3,650 (2 bots eliminated by Opus) |
-| Claude Sonnet 5.5 | **1st** | 6,165 | 4 | 33 | 5,755 |
-| Claude Haiku 5.5 | 2nd | 4,380 | 1 | 10 | 8,500 |
-
-**Opus, Sonnet, Haiku and one `bot:normal` in the same game:** Opus won by Domination on turn 28 (10,475 points,
-10 cities), eliminating Sonnet on turn 20 and Haiku and the bot on turn 28.
-
-**Claude Opus 5.5 at maximum effort against three `bot:crazy` AIs: Opus lost badly.**
-
-| Place | Player | Score | Cities | Kills |
-|---|---|---:|---:|---:|
-| 1st (winner) | bot:crazy (Oumaji) | 10,250 | 6 | 20 |
-| 2nd | bot:crazy (Xin-xi) | 6,340 | 5 | 44 |
-| 3rd | bot:crazy (Bardur) | 5,810 | 1 | 19 |
-| 4th, eliminated turn 28 | **Claude Opus 5.5 (max effort)** | 5,940 | 0 | 17 |
-
-Opus lost its capital on turn 13 after swapping its defender for a weaker archer, survived on one walled city by
-playing for score (embassies, the whole tech tree, monuments and parks) and even led on turn 27, then moved its
-defender out of the city to train a unit and lost the city, and the game, the next turn.
-
-**Why this matters.** A fairly experienced human Polytopia player beats the crazy bots most of the time. Today's
-strongest language model, at its highest effort, did not survive them. `bot:crazy` and `bot:normal` are the
-baselines to beat: an agent that shows clear dominance over them, across seeds and tribes, is a real result. If
-you build one (RL, search, an LLM agent or a mix), please share it.
-
+Games of Claude models against the built-in bots, played this way, are recorded in
+[baselines.md](baselines.md).
 
 ---
 
@@ -627,21 +568,12 @@ The engine exists twice: in C++ (`polygym._core`, built from [`cpp/src`](https:/
 (`backend="auto"`); pass `backend="python"` or `backend="cpp"` to choose. Both give the same games for the same
 config, seed and actions (see [How correctness is checked](#how-correctness-is-checked)).
 
-`python scripts/sanity_check.py --episodes 1000` on a 12-core Windows machine, with episodes that mix 2 to 4
-players, special tribes, all six presets, 11×11 and 14×14 maps, and a 30-turn cut-off:
-
-| Opponents | Engine | Episodes | Crashes | Learner steps/s per core | Engine commands/s per core | Learner steps/s, all workers |
-|---|---|---:|---:|---:|---:|---:|
-| random | C++ | 1,000 | 0 | 3,808 | 11,383 | 29,209 (12 workers) |
-| random | Python | 1,000 | 0 | 92 | 275 | 1,021 (12 workers) |
-| `bot:normal` | C++ | 120 | 0 | 1,773 | 10,400 | 6,356 (11 workers) |
-| `bot:normal` | Python | 120 | 0 | 15 | 88 | 107 (11 workers) |
-
-A learner step includes everything the other seats do before the learner acts again; both engines played the
-same episodes. On the bare engine API (`python scripts/benchmark.py`), one core runs about 43,000 random-play
-steps per second (33,000 with an observation each step) and about 600 turns of bot-vs-bot play per second on a
-14×14 map, against 440 steps and 4 turns per second in Python. At these rates the game is rarely what limits
-training speed; the network updates are.
+On one core the C++ engine runs about 55,000 random-play steps per second (45,000 with an observation each
+step) and about 575 turns of bot-vs-bot play per second on a 14×14 map, against 230 steps and 3 turns per second
+in Python (`python scripts/benchmark.py`). `VecEngine` steps many games at once on threads: 256 games on an 11×11
+map run about 400,000 random-play steps per second on a 6-core CPU. At these rates the game is rarely what limits
+training speed; the network updates are. The measurements, including `python scripts/sanity_check.py` over 1,000
+episodes for both engines, are in [baselines.md](baselines.md).
 
 ---
 
@@ -674,15 +606,39 @@ the envs, `play_game` and `play_bot_game` take `backend=` too. Snapshots from `g
 that made them. `engine._state` gives the game as Python objects on both backends (a read-only copy on C++),
 and command listeners (`add_command_listener`, used by the replay recorder) work on both.
 
-**Determinism.** `reset(seed)` derives every random stream from that one integer with xxHash32: the map
-generator, the game's own hash (ruins, scouts, bot noise), the random tribe draw and opponent policy seeds. The
-same config, seed and actions give the same game, byte for byte.
+**Determinism.** `reset(seed)` seeds a game the way the reference engine does (see
+[How correctness is checked](#how-correctness-is-checked)): .NET's `System.Random(seed)` draws the
+game's own hash seed (ruins, scouts, bot noise), then the candidate map seeds of the game's fairness loop, which
+keeps the first map fairer than 1.01 or else the fairest of 50. The random tribe draw and opponent policy seeds
+derive from the seed with xxHash32. The same config, seed and actions give the same game, byte for byte, and the
+same seed and tribes give the reference engine's new game.
+
+**Many games at once.** `VecEngine` steps a batch of games of one config together in C++, on a thread pool with
+the GIL released; each game's next legal actions (and, on request, its compact observation) are worked out in the
+same parallel pass. Its games are `CppEngine` games: the same config, seed and actions give the same game.
+
+```python
+import numpy as np
+from polygym import EngineConfig, VecEngine
+
+v = VecEngine(EngineConfig(map_width=11, max_turns=50), n_games=256, threads=8)
+v.reset(range(256))                                  # one seed per game
+rng = np.random.default_rng(0)
+for _ in range(1000):
+    offsets, legal = v.legal_actions()               # game g's legal ids: legal[offsets[g]:offsets[g + 1]]
+    counts = np.diff(offsets)
+    pick = np.minimum(offsets[:-1] + (rng.random(256) * counts).astype(int), len(legal) - 1)
+    v.step(np.where(counts > 0, legal[pick], -1))    # a random legal action per game; -1 leaves a game as it is
+    done = np.flatnonzero(v.status() != 0)           # 1 over, 2 cut off at max_turns
+    v.reset(rng.integers(1 << 30, size=len(done)), games=done)
+obs = v.observe()                                    # {"tiles": (256, planes, H, W), "self": ..., ...}
+```
 
 ---
 
 ## How correctness is checked
 
-The rules were rebuilt from a detailed specification of the game's compiled logic, and are checked at four
+The rules were rebuilt from a detailed specification of the game's compiled logic, and are checked at five
 levels:
 
 - **Binary vectors** ([`tests/test_binary_vectors.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/tests/test_binary_vectors.py)): 2,523 input/output
@@ -698,6 +654,17 @@ levels:
   effects, and replays, `clone()` and `get_state`/`set_state` reproduce games exactly.
 - **External cross-check:** unit stats, and the damage of every pair of regular units at several health levels
   and defence bonuses (1,280 attacks), match the community wiki's published stats and damage formula exactly.
+- **Against a reference engine** ([`tests/test_reference_engine.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/tests/test_reference_engine.py)):
+  the rules follow an independent engine that replays 1,097 recorded online games decision by decision. New games are compared tile by tile, resources and
+  explored tiles included, with games that engine built from the same seed
+  ([`tests/data/reference_maps.json`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/tests/data/reference_maps.json)),
+  and every rule on which the two engines once differed has a test naming the engine function it follows. During
+  development both engines played the same games side by side with the same random legal moves, comparing the legal
+  moves, prices, attack previews, both seats' views, stars and income after every decision: over 80 games in 16
+  settings (2 to 4 players, every map type and game mode, special tribes) and 154,820 decisions, 77 games never
+  differed, and the other 3 differed only in the resources an Aquarion Lost City seeds, which PolyGym does not model.
+  Two other known differences remain: a score that would fall below 0 stays at 0 (the reference engine's unsigned
+  score wraps), and path-search priorities are 64-bit floats rather than 32-bit, which can only reorder exact near-ties.
 - **C++ against Python** ([`tests/test_cpp_parity.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/tests/test_cpp_parity.py),
   [`scripts/cpp_parity.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/scripts/cpp_parity.py)): the C++ engine is a line-by-line port, including .NET's
   unstable sort and every float32 rounding step, and is checked by playing both engines side by side and
@@ -706,7 +673,10 @@ levels:
   and 153,000 compared steps with random configs, special tribes, every preset and mode and bot seats at all
   four difficulties, plus 36 whole bot-vs-bot games, with no divergence. The C++ map generator was also compared with the
   Python one on 5,014 maps ([`cpp/tests/compare_mapgen.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/cpp/tests/compare_mapgen.py)). Replays recorded on
-  either engine are identical.
+  either engine are identical. The C++ engine lists legal actions without re-validating each candidate (moves come
+  from the reachability search, builds through a terrain filter, and so on); `_core.set_legal_check(True)` compares
+  every list with the validate-every-candidate enumeration, and 8 million decisions of random games
+  matched ([`tests/test_cpp_legal_fast.py`](https://github.com/ChinmoyGitPy/PolyGym/blob/main/tests/test_cpp_legal_fast.py)).
 
 ---
 
@@ -717,6 +687,7 @@ polygym/
   engine/            the rules engine
     api.py           EngineConfig, PyEngine, make_engine: the interface the envs use
     cpp_backend.py   CppEngine: the same interface on the C++ engine (polygym._core)
+    vec.py           VecEngine: many C++ games stepped together on threads
     rules.py ...     combat, movement, economy, diplomacy, victory; actions and commands
     legal.py         legal-command enumeration
     codec.py         the integer action space and masks
@@ -734,7 +705,9 @@ cpp/
   src/generated/     enums and game data tables, generated by tools/gen_tables.py from the Python tables
   tests/             map-generator comparison and a profiling driver
 examples/            quickstart, MaskablePPO training, self-play, PettingZoo, a recorded demo game
-scripts/             sanity_check.py (crash / loop / memory / throughput), cpp_parity.py, benchmark.py
+scripts/             sanity_check.py (crash / loop / memory / throughput), cpp_parity.py, benchmark.py,
+                     ppo_baselines.py (trains and evaluates the baselines)
+baselines.md         baseline results and tests, per release
 tests/               binary vectors, spec-cited rules, bot, envs, arena, viewer, C++ against Python
 setup.py             builds the optional C++ extension
 ```

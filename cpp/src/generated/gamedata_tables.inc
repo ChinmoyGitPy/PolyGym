@@ -209,51 +209,51 @@ unit_order = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 17, 18, 19, 20, 21, 22
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[2]; d.valid = true; d.type = 2; d.hidden = false; d.cost = 2; d.health = 100;
   d.defence = 20; d.movement = 1; d.range = 1; d.attack = 20; d.promotion_limit = 3;
-  d.abilities = {1, 22, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 22, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[3]; d.valid = true; d.type = 3; d.hidden = false; d.cost = 3; d.health = 100;
   d.defence = 10; d.movement = 2; d.range = 1; d.attack = 20; d.promotion_limit = 3;
-  d.abilities = {1, 2, 22, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 2, 22, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[4]; d.valid = true; d.type = 4; d.hidden = false; d.cost = 8; d.health = 100;
   d.defence = 10; d.movement = 3; d.range = 1; d.attack = 35; d.promotion_limit = 3;
-  d.abilities = {1, 7, 22, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 7, 22, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[5]; d.valid = true; d.type = 5; d.hidden = false; d.cost = 3; d.health = 150;
   d.defence = 30; d.movement = 1; d.range = 1; d.attack = 10; d.promotion_limit = 3;
-  d.abilities = {22, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {22, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[8]; d.valid = true; d.type = 8; d.hidden = false; d.cost = 8; d.health = 100;
   d.defence = 0; d.movement = 1; d.range = 3; d.attack = 40; d.promotion_limit = 3;
-  d.abilities = {38, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {38, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[9]; d.valid = true; d.type = 9; d.hidden = false; d.cost = 3; d.health = 100;
   d.defence = 10; d.movement = 1; d.range = 2; d.attack = 20; d.promotion_limit = 3;
-  d.abilities = {1, 22, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 22, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[10]; d.valid = true; d.type = 10; d.hidden = false; d.cost = 5; d.health = 100;
   d.defence = 10; d.movement = 1; d.range = 1; d.attack = 0; d.promotion_limit = 3;
-  d.abilities = {9, 8, 38, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {9, 8, 38, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[11]; d.valid = true; d.type = 11; d.hidden = false; d.cost = 5; d.health = 150;
   d.defence = 30; d.movement = 1; d.range = 1; d.attack = 30; d.promotion_limit = 3;
-  d.abilities = {1, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[12]; d.valid = true; d.type = 12; d.hidden = true; d.cost = 10; d.health = 400;
   d.defence = 40; d.movement = 1; d.range = 1; d.attack = 50; d.promotion_limit = 0;
-  d.abilities = {42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[13]; d.valid = true; d.type = 13; d.hidden = true; d.cost = 0; d.health = 200;
   d.defence = 10; d.movement = 1; d.range = 1; d.attack = 50; d.promotion_limit = 0;
-  d.abilities = {25, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {25, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[15]; d.valid = true; d.type = 15; d.hidden = true; d.cost = 3; d.health = 150;
   d.defence = 10; d.movement = 1; d.range = 1; d.attack = 30; d.promotion_limit = 0;
-  d.abilities = {1, 22, 25, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 22, 25, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[17]; d.valid = true; d.type = 17; d.hidden = true; d.cost = 10; d.health = 100;
   d.defence = 20; d.movement = 1; d.range = 1; d.attack = 0; d.promotion_limit = 0;
-  d.abilities = {12, 22, 42, 38, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {12, 22, 42, 38, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 3; }
 { UnitData& d = units[18]; d.valid = true; d.type = 18; d.hidden = true; d.cost = 10; d.health = 150;
   d.defence = 30; d.movement = 2; d.range = 1; d.attack = 30; d.promotion_limit = 0;
@@ -273,19 +273,19 @@ unit_order = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 17, 18, 19, 20, 21, 22
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[22]; d.valid = true; d.type = 22; d.hidden = false; d.cost = 5; d.health = 100;
   d.defence = 10; d.movement = 2; d.range = 1; d.attack = 0; d.promotion_limit = 3;
-  d.abilities = {21, 20, 38, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {21, 20, 38, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[23]; d.valid = true; d.type = 23; d.hidden = false; d.cost = 5; d.health = 150;
   d.defence = 20; d.movement = 3; d.range = 1; d.attack = 30; d.promotion_limit = 3;
-  d.abilities = {1, 2, 21, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 2, 21, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[24]; d.valid = true; d.type = 24; d.hidden = false; d.cost = 15; d.health = 200;
   d.defence = 30; d.movement = 2; d.range = 2; d.attack = 40; d.promotion_limit = 3;
-  d.abilities = {21, 3, 2, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {21, 3, 2, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[25]; d.valid = true; d.type = 25; d.hidden = false; d.cost = 3; d.health = 100;
   d.defence = 10; d.movement = 1; d.range = 2; d.attack = 10; d.promotion_limit = 3;
-  d.abilities = {1, 18, 22, 38, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 18, 22, 38, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[26]; d.valid = true; d.type = 26; d.hidden = true; d.cost = 10; d.health = 400;
   d.defence = 40; d.movement = 2; d.range = 1; d.attack = 40; d.promotion_limit = 0;
@@ -293,15 +293,15 @@ unit_order = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 17, 18, 19, 20, 21, 22
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[27]; d.valid = true; d.type = 27; d.hidden = true; d.cost = 10; d.health = 300;
   d.defence = 30; d.movement = 1; d.range = 1; d.attack = 40; d.promotion_limit = 0;
-  d.abilities = {20, 19, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {20, 19, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[28]; d.valid = true; d.type = 28; d.hidden = false; d.cost = 3; d.health = 50;
   d.defence = 10; d.movement = 2; d.range = 1; d.attack = 30; d.promotion_limit = 3;
-  d.abilities = {1, 2, 23, 4, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 2, 23, 4, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[29]; d.valid = true; d.type = 29; d.hidden = false; d.cost = 10; d.health = 200;
   d.defence = 20; d.movement = 3; d.range = 1; d.attack = 35; d.promotion_limit = 3;
-  d.abilities = {1, 23, 30, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 23, 30, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[30]; d.valid = true; d.type = 30; d.hidden = false; d.cost = 3; d.health = 50;
   d.defence = 10; d.movement = 2; d.range = 2; d.attack = 7; d.promotion_limit = 3;
@@ -309,19 +309,19 @@ unit_order = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 17, 18, 19, 20, 21, 22
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[31]; d.valid = true; d.type = 31; d.hidden = false; d.cost = 3; d.health = 150;
   d.defence = 30; d.movement = 1; d.range = 1; d.attack = 10; d.promotion_limit = 3;
-  d.abilities = {26, 23, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {26, 23, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[32]; d.valid = true; d.type = 32; d.hidden = false; d.cost = 8; d.health = 100;
   d.defence = 10; d.movement = 2; d.range = 3; d.attack = 30; d.promotion_limit = 3;
-  d.abilities = {26, 14, 23, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {26, 14, 23, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[33]; d.valid = true; d.type = 33; d.hidden = true; d.cost = 10; d.health = 200;
   d.defence = 30; d.movement = 2; d.range = 1; d.attack = 40; d.promotion_limit = 0;
-  d.abilities = {1, 27, 23, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 27, 23, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[34]; d.valid = true; d.type = 34; d.hidden = true; d.cost = 2; d.health = 100;
   d.defence = 20; d.movement = 1; d.range = 1; d.attack = 20; d.promotion_limit = 0;
-  d.abilities = {25, 23, 1, 30, 42, 38, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {25, 23, 1, 30, 42, 38, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[35]; d.valid = true; d.type = 35; d.hidden = false; d.cost = 5; d.health = 100;
   d.defence = 20; d.movement = 3; d.range = 1; d.attack = 30; d.promotion_limit = 0;
@@ -329,43 +329,43 @@ unit_order = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 17, 18, 19, 20, 21, 22
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[36]; d.valid = true; d.type = 36; d.hidden = false; d.cost = 5; d.health = 100;
   d.defence = 10; d.movement = 1; d.range = 1; d.attack = 10; d.promotion_limit = 0;
-  d.abilities = {53, 8, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {53, 8, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[37]; d.valid = true; d.type = 37; d.hidden = true; d.cost = 2; d.health = 100;
   d.defence = 20; d.movement = 1; d.range = 1; d.attack = 20; d.promotion_limit = 0;
-  d.abilities = {1, 31, 25, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 31, 25, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[38]; d.valid = true; d.type = 38; d.hidden = false; d.cost = 8; d.health = 50;
   d.defence = 5; d.movement = 2; d.range = 1; d.attack = 20; d.promotion_limit = 3;
-  d.abilities = {5, 23, 35, 1, 3, 38, 42, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {5, 23, 35, 1, 3, 38, 42, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[39]; d.valid = true; d.type = 39; d.hidden = true; d.cost = 0; d.health = 100;
   d.defence = 5; d.movement = 2; d.range = 1; d.attack = 20; d.promotion_limit = 0;
-  d.abilities = {11, 10, 5, 3, 35, 1, 48, 42, 38}; d.movement_terrain = {1, 2};
+  d.abilities = {11, 10, 5, 3, 35, 1, 48, 42, 38}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[40]; d.valid = true; d.type = 40; d.hidden = true; d.cost = 0; d.health = 150;
   d.defence = 20; d.movement = 2; d.range = 1; d.attack = 20; d.promotion_limit = 0;
-  d.abilities = {1, 10, 11, 31, 48, 42}; d.movement_terrain = {1, 2};
+  d.abilities = {1, 10, 11, 31, 48, 42}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[41]; d.valid = true; d.type = 41; d.hidden = true; d.cost = 15; d.health = 100;
   d.defence = 20; d.movement = 2; d.range = 3; d.attack = 30; d.promotion_limit = 0;
-  d.abilities = {11, 10, 14, 38, 48, 42}; d.movement_terrain = {1, 2};
+  d.abilities = {11, 10, 14, 38, 48, 42}; d.movement_terrain = {};
   d.upgrades_from = 43; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[42]; d.valid = true; d.type = 42; d.hidden = true; d.cost = 5; d.health = 100;
   d.defence = 10; d.movement = 3; d.range = 2; d.attack = 20; d.promotion_limit = 0;
-  d.abilities = {1, 11, 10, 3, 48, 42}; d.movement_terrain = {1, 2};
+  d.abilities = {1, 11, 10, 3, 48, 42}; d.movement_terrain = {};
   d.upgrades_from = 43; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[43]; d.valid = true; d.type = 43; d.hidden = true; d.cost = 0; d.health = 100;
   d.defence = 10; d.movement = 2; d.range = 2; d.attack = 0; d.promotion_limit = 0;
-  d.abilities = {11, 10, 48, 42, 38}; d.movement_terrain = {1, 2};
+  d.abilities = {11, 10, 48, 42, 38}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[44]; d.valid = true; d.type = 44; d.hidden = true; d.cost = 5; d.health = 100;
   d.defence = 30; d.movement = 3; d.range = 1; d.attack = 30; d.promotion_limit = 0;
-  d.abilities = {1, 10, 11, 48, 42}; d.movement_terrain = {1, 2};
+  d.abilities = {1, 10, 11, 48, 42}; d.movement_terrain = {};
   d.upgrades_from = 43; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[45]; d.valid = true; d.type = 45; d.hidden = true; d.cost = 0; d.health = 100;
   d.defence = 40; d.movement = 2; d.range = 1; d.attack = 40; d.promotion_limit = 0;
-  d.abilities = {38, 40, 10, 11, 48, 42}; d.movement_terrain = {1, 2};
+  d.abilities = {38, 40, 10, 11, 48, 42}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[46]; d.valid = true; d.type = 46; d.hidden = false; d.cost = 2; d.health = 100;
   d.defence = 20; d.movement = 1; d.range = 1; d.attack = 20; d.promotion_limit = 3;
@@ -417,11 +417,11 @@ unit_order = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 17, 18, 19, 20, 21, 22
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[58]; d.valid = true; d.type = 58; d.hidden = false; d.cost = 5; d.health = 50;
   d.defence = 10; d.movement = 1; d.range = 1; d.attack = 10; d.promotion_limit = 0;
-  d.abilities = {8, 1, 42, 52, 49}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {8, 1, 42, 52, 49}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[59]; d.valid = true; d.type = 59; d.hidden = false; d.cost = 5; d.health = 150;
   d.defence = 30; d.movement = 1; d.range = 1; d.attack = 30; d.promotion_limit = 3;
-  d.abilities = {1, 49, 23}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 49, 23}; d.movement_terrain = {};
   d.upgrades_from = -1; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[60]; d.valid = true; d.type = 60; d.hidden = true; d.cost = 2; d.health = 100;
   d.defence = 30; d.movement = 0; d.range = 0; d.attack = 20; d.promotion_limit = 0;
@@ -433,7 +433,7 @@ unit_order = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 15, 17, 18, 19, 20, 21, 22
   d.upgrades_from = 62; d.promotes_to = -1; d.growth_rate = 0; }
 { UnitData& d = units[62]; d.valid = true; d.type = 62; d.hidden = true; d.cost = 2; d.health = 100;
   d.defence = 20; d.movement = 1; d.range = 1; d.attack = 20; d.promotion_limit = 0;
-  d.abilities = {1, 23, 31, 25, 42, 49, 12}; d.movement_terrain = {3, 5, 4, 6, 7, 8};
+  d.abilities = {1, 23, 31, 25, 42, 49, 12}; d.movement_terrain = {};
   d.upgrades_from = 60; d.promotes_to = -1; d.growth_rate = 3; }
 improvement_order = {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 41, 42, 43, 46, 47, 48, 49, 50, 51, 52, 53, 55};
 { ImprovementData& d = improvements[0]; d.valid = true; d.type = 0; d.hidden = true;

@@ -93,6 +93,7 @@ def test_no_income_on_turn_zero_and_income_on_turn_one():
     add_city(st, 1, (2, 2), capital=True)
     add_city(st, 2, (6, 6), capital=True)
     p1 = st.player(1)
+    p1.known_players.append(2)        # already met: no first-meeting stars at turn start
     p1.currency = 0
     A.push(st, A.StartTurnAction(1))
     A.drain(st)

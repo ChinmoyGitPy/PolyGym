@@ -9,6 +9,7 @@
 
 #include "engine.hpp"
 #include "legal.hpp"
+#include "vec.hpp"
 #include "gamedata.hpp"
 #include "observation.hpp"
 #include "rules.hpp"
@@ -17,6 +18,40 @@ namespace py = pybind11;
 using namespace pg;
 
 namespace {
+
+// A new C-contiguous NumPy array straight from NumPy's C API (pybind11's array_t constructor builds shape and stride
+// vectors on every call, which was most of the cost of a small observation). Zero-filled when `zero`.
+template <class T>
+py::array new_array(int nd, const Py_intptr_t* dims, bool zero) {
+    auto& api = py::detail::npy_api::get();
+    PyObject* descr = api.PyArray_DescrFromType_(py::detail::npy_format_descriptor<T>::value);   // a new reference
+    if (descr == nullptr) throw py::error_already_set();
+    // PyArray_NewFromDescr takes the descriptor's reference, also when it fails
+    PyObject* a = api.PyArray_NewFromDescr_(api.PyArray_Type_, descr, nd, dims, nullptr, nullptr, 0, nullptr);
+    if (a == nullptr) throw py::error_already_set();
+    py::array arr = py::reinterpret_steal<py::array>(a);
+    if (zero) {
+        size_t bytes = sizeof(T);
+        for (int i = 0; i < nd; ++i) bytes *= static_cast<size_t>(dims[i]);
+        std::memset(arr.mutable_data(), 0, bytes);
+    }
+    return arr;
+}
+
+// Store value under an interned key made once (never freed: it must outlive the interpreter's own teardown).
+void set_item(py::dict& d, const char* name, PyObject*& cache, const py::handle& value) {
+    if (cache == nullptr) {
+        cache = PyUnicode_InternFromString(name);
+        if (cache == nullptr) throw py::error_already_set();
+    }
+    if (PyDict_SetItem(d.ptr(), cache, value.ptr()) != 0) throw py::error_already_set();
+}
+#define PG_SET_ITEM(d, name, value)                  \
+    do {                                             \
+        static PyObject* pg_key_cache = nullptr;     \
+        static const char* const pg_key = name;      \
+        set_item(d, pg_key, pg_key_cache, value);    \
+    } while (0)
 
 py::tuple command_tuple(const Command& c) {
     return py::make_tuple(c.type, c.pid, c.unit_id, int(c.a.x), int(c.a.y), int(c.b.x), int(c.b.y), c.arg, c.accepted);
@@ -239,8 +274,100 @@ PYBIND11_MODULE(_core, m) {
     py::register_exception<InvalidCommandError>(m, "InvalidCommandError", PyExc_Exception);
 
     m.def("derive_seed", [](uint32_t seed_low32, int stream) { return derive_seed(seed_low32, stream); });
+    // Testing aid: check every fast legal-command enumeration against the validate-everything reference.
+    m.def("set_legal_check", [](bool on) { pg::L::set_reference_check(on); });
     m.def("onehot_map_channels", &onehot_map_channels);
     m.def("onehot_global_size", &onehot_global_size);
+
+    // Many games of one configuration stepped together on several threads (see vec.hpp).
+    py::class_<VecEngine>(m, "VecEngine")
+        .def(py::init([](py::dict cfg, int n_games, int threads) { return new VecEngine(make_spec(cfg), n_games, threads); }),
+             py::arg("config"), py::arg("n_games"), py::arg("threads") = 1)
+        .def_property_readonly("n", &VecEngine::n)
+        .def_property_readonly("threads", &VecEngine::threads)
+        .def_property_readonly("num_actions", [](VecEngine& v) { return v.game(0).codec().n(); })
+        .def("reset", [](VecEngine& v, std::vector<uint32_t> seeds, std::vector<int> games) {
+                 py::gil_scoped_release release;
+                 v.reset(seeds, games);
+             },
+             py::arg("seeds"), py::arg("games") = std::vector<int>())
+        .def("step", [](VecEngine& v, py::array_t<int64_t, py::array::c_style | py::array::forcecast> actions) {
+            if (actions.ndim() != 1 || actions.shape(0) != v.n())
+                throw std::invalid_argument("step needs one action per game");
+            const int64_t* a = actions.data();
+            py::gil_scoped_release release;
+            v.step(a);
+        })
+        .def("legal_actions", [](VecEngine& v) {
+            const int n = v.n();
+            py::array_t<int64_t> offsets(n + 1);
+            int64_t* off = offsets.mutable_data();
+            off[0] = 0;
+            for (int g = 0; g < n; ++g) off[g + 1] = off[g] + static_cast<int64_t>(v.legal(g).size());
+            py::array_t<int64_t> flat(static_cast<py::ssize_t>(off[n]));
+            int64_t* f = flat.mutable_data();
+            for (int g = 0; g < n; ++g) {
+                const auto& l = v.legal(g);
+                if (!l.empty()) std::memcpy(f + off[g], l.data(), l.size() * sizeof(int64_t));
+            }
+            return py::make_tuple(offsets, flat);
+        })
+        .def("status", [](VecEngine& v) {
+            py::array_t<int8_t> out(v.n());
+            int8_t* o = out.mutable_data();
+            for (int g = 0; g < v.n(); ++g) o[g] = static_cast<int8_t>(v.status(g));
+            return out;
+        })
+        .def("current_players", [](VecEngine& v) {
+            py::array_t<int32_t> out(v.n());
+            int32_t* o = out.mutable_data();
+            for (int g = 0; g < v.n(); ++g) o[g] = v.game(g).started() ? v.game(g).current_player() : 0;
+            return out;
+        })
+        .def("turns", [](VecEngine& v) {
+            py::array_t<int32_t> out(v.n());
+            int32_t* o = out.mutable_data();
+            for (int g = 0; g < v.n(); ++g) o[g] = v.game(g).started() ? v.game(g).turn() : 0;
+            return out;
+        })
+        .def("winners", [](VecEngine& v) {
+            py::array_t<int32_t> out(v.n());
+            int32_t* o = out.mutable_data();
+            for (int g = 0; g < v.n(); ++g) o[g] = v.game(g).started() ? v.game(g).winner() : 0;
+            return out;
+        })
+        .def("scores", [](VecEngine& v) {
+            const int np = v.spec().n_players;
+            py::array_t<int32_t> out({v.n(), np});
+            int32_t* o = out.mutable_data();
+            for (int g = 0; g < v.n(); ++g)
+                for (int k = 0; k < np; ++k) o[g * np + k] = v.game(g).started() ? v.game(g).score(k + 1) : 0;
+            return out;
+        })
+        .def("observe", [](VecEngine& v) {
+            const int n = v.n(), np = v.spec().n_players, W = v.map_width();
+            const int opp_rows = std::max(1, np - 1);
+            py::array_t<int16_t> tiles({n, COMPACT_PLANES, W, W});
+            py::array_t<int32_t> self({n, COMPACT_SELF});
+            py::array_t<int8_t> techs({n, static_cast<int>(TechType::kMembers)});
+            py::array_t<int32_t> opps({n, opp_rows, COMPACT_OPPONENT_FEATURES});
+            int16_t* t = tiles.mutable_data();
+            int32_t* s = self.mutable_data();
+            int8_t* k = techs.mutable_data();
+            int32_t* o = opps.mutable_data();
+            {
+                py::gil_scoped_release release;
+                v.observe(t, s, k, o);
+            }
+            py::dict out;
+            out["tiles"] = tiles;
+            out["self"] = self;
+            out["techs"] = techs;
+            out["opponents"] = opps;
+            return out;
+        })
+        .def("save", [](VecEngine& v, int g) { return py::bytes(v.game(g).save()); })
+        .def("load", [](VecEngine& v, int g, py::bytes blob) { v.load(g, std::string(blob)); });
 
     py::class_<Engine>(m, "Engine")
         .def(py::init([](py::dict cfg) { return new Engine(make_spec(cfg)); }))
@@ -263,13 +390,15 @@ PYBIND11_MODULE(_core, m) {
         .def("set_handicap", &Engine::set_handicap)
         .def("action_mask", [](Engine& e) {
             const std::vector<uint8_t>& m = e.action_mask();
-            py::array_t<bool> out(static_cast<py::ssize_t>(m.size()));
+            const Py_intptr_t dims[1] = {static_cast<Py_intptr_t>(m.size())};
+            py::array out = new_array<bool>(1, dims, false);
             std::memcpy(out.mutable_data(), m.data(), m.size());
             return out;
         })
         .def("legal_actions", [](Engine& e) {
-            std::vector<int64_t> v = e.legal_actions();
-            py::array_t<int64_t> out(static_cast<py::ssize_t>(v.size()));
+            const std::vector<int64_t>& v = e.legal_actions_ref();
+            const Py_intptr_t dims[1] = {static_cast<Py_intptr_t>(v.size())};
+            py::array out = new_array<int64_t>(1, dims, false);
             if (!v.empty()) std::memcpy(out.mutable_data(), v.data(), v.size() * sizeof(int64_t));
             return out;
         })
@@ -300,29 +429,30 @@ PYBIND11_MODULE(_core, m) {
             py::dict out;
             if (e.spec().obs_format == 0) {
                 int Cn = onehot_map_channels(n);
-                py::array_t<float> map({H, W, Cn});
-                py::array_t<float> glob(onehot_global_size(n));
-                std::memset(map.mutable_data(), 0, sizeof(float) * size_t(H) * W * Cn);
-                std::memset(glob.mutable_data(), 0, sizeof(float) * size_t(onehot_global_size(n)));
-                encode_onehot(st, pid, n, map.mutable_data(), glob.mutable_data());
-                out["map"] = map;
-                out["global"] = glob;
+                const Py_intptr_t map_dims[3] = {H, W, Cn};
+                const Py_intptr_t glob_dims[1] = {onehot_global_size(n)};
+                py::array map = new_array<float>(3, map_dims, true);
+                py::array glob = new_array<float>(1, glob_dims, true);
+                encode_onehot(st, pid, n, static_cast<float*>(map.mutable_data()), static_cast<float*>(glob.mutable_data()));
+                PG_SET_ITEM(out, "map", map);
+                PG_SET_ITEM(out, "global", glob);
             } else {
                 int opp_rows = std::max(1, n - 1);
-                py::array_t<int16_t> tiles({COMPACT_PLANES, H, W});
-                py::array_t<int32_t> self(COMPACT_SELF);
-                py::array_t<int8_t> techs(TechType::kMembers);
-                py::array_t<int32_t> opps({opp_rows, COMPACT_OPPONENT_FEATURES});
-                std::memset(tiles.mutable_data(), 0, sizeof(int16_t) * size_t(COMPACT_PLANES) * H * W);
-                std::memset(self.mutable_data(), 0, sizeof(int32_t) * COMPACT_SELF);
-                std::memset(techs.mutable_data(), 0, TechType::kMembers);
-                std::memset(opps.mutable_data(), 0, sizeof(int32_t) * size_t(opp_rows) * COMPACT_OPPONENT_FEATURES);
-                encode_compact(st, pid, n, tiles.mutable_data(), self.mutable_data(), techs.mutable_data(),
-                               opps.mutable_data());
-                out["tiles"] = tiles;
-                out["self"] = self;
-                out["techs"] = techs;
-                out["opponents"] = opps;
+                const Py_intptr_t tiles_dims[3] = {COMPACT_PLANES, H, W};
+                const Py_intptr_t self_dims[1] = {COMPACT_SELF};
+                const Py_intptr_t techs_dims[1] = {TechType::kMembers};
+                const Py_intptr_t opps_dims[2] = {opp_rows, COMPACT_OPPONENT_FEATURES};
+                py::array tiles = new_array<int16_t>(3, tiles_dims, true);
+                py::array self = new_array<int32_t>(1, self_dims, true);
+                py::array techs = new_array<int8_t>(1, techs_dims, true);
+                py::array opps = new_array<int32_t>(2, opps_dims, true);
+                encode_compact(st, pid, n, static_cast<int16_t*>(tiles.mutable_data()),
+                               static_cast<int32_t*>(self.mutable_data()), static_cast<int8_t*>(techs.mutable_data()),
+                               static_cast<int32_t*>(opps.mutable_data()));
+                PG_SET_ITEM(out, "tiles", tiles);
+                PG_SET_ITEM(out, "self", self);
+                PG_SET_ITEM(out, "techs", techs);
+                PG_SET_ITEM(out, "opponents", opps);
             }
             return out;
         })

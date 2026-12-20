@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from .enums import (NATURE_PLAYER_ID, CityReward, DeathCondition, DiplomacyRelationState, GameType,
+from .enums import (NATURE_PLAYER_ID, TribeType, CityReward, DeathCondition, DiplomacyRelationState, GameType,
                     GridDirection, ImprovementAbility, ImprovementEffect, ImprovementType, PlayerAbility,
                     ResourceType, TaskType, Terrain, TileEffect, TribeAbility, UnitAbility, UnitEffect, UnitType)
 from .gamedata import DATA
@@ -30,6 +30,18 @@ COST_BLOCK = 1000
 def _rel_state(p, other_id):
     r = p.relations.get(other_id)
     return r.state if r is not None else DiplomacyRelationState.Neutral
+
+
+def visible_resource(state, pid, tile):
+    """The reference engine's infiltrate.rs visible_resource: the resource player `pid` sees on the tile; None on a tile it
+    has not explored, with an improvement, without a resource, or of a kind its technology does not reveal."""
+    if (pid != NATURE_PLAYER_ID and not tile.get_explored(pid)) or tile.improvement is not None:
+        return None
+    r = tile.resource
+    p = state.player(pid)
+    if r is None or p is None or not is_resource_visible(state, p, r):
+        return None
+    return r
 
 
 def has_peace_with(p, other_id) -> bool:
@@ -90,8 +102,9 @@ def embassy_count(p) -> int:
 
 
 def embassy_cost(state, p) -> int:
-    """DiplomacyData.GetEmbassyCostForPlayer 0x02802eb0 (v > 113): 4 + 2 * embassies."""
-    return 4 + 2 * embassy_count(p)
+    """DiplomacyData.GetEmbassyCostForPlayer 0x02802eb0 (v > 113): 4 + 2 for each player in whose capital `p`
+    already has an embassy (the reference engine's step.rs embassy_cost)."""
+    return 4 + 2 * sum(1 for host in state.players if embassy_level(host, p.id) > 0)
 
 
 def income_from_embassy(state, host, visitor) -> int:
@@ -228,12 +241,20 @@ def unit_age(state, unit) -> int:
 
 
 def allowed_terrain(state, unit) -> List[Terrain]:
-    """GetAllowedTerrain (spec 04 §2)."""
+    """GetAllowedTerrain (spec 04 §2), as the reference engine's movement.rs profile_with: every terrain for a flyer;
+    otherwise the owner's unlocked movements when the unit's data names no movementTerrain (boats and amphibious
+    units included), its own list with Navigate, or its own list limited to the unlocked ones; a swimmer adds Water."""
     if unit.has(UnitAbility.Fly):
         return [Terrain(t) for t in range(1, 9)]
     p = state.player(unit.owner)
     unlocked = DATA.unlocked_movements(p) if p is not None else []
-    out = [t for t in unit.data.movement_terrain if t in unlocked or unit.has(UnitAbility.Navigate)]
+    own = unit.data.movement_terrain
+    if not own:
+        out = list(dict.fromkeys(unlocked))
+    elif unit.has(UnitAbility.Navigate):
+        out = list(own)
+    else:
+        out = [t for t in own if t in unlocked]
     if unit.has(UnitAbility.Swim) and Terrain.Water not in out:
         out.append(Terrain.Water)
     return out
@@ -371,14 +392,17 @@ def attack_options_at(state, player_id, pos, rng, include_hidden_tiles=False, un
     for t in state.area(pos, rng, True, False):
         if not t.get_explored(player_id) and not include_hidden_tiles:
             continue
+        # the reference engine's attack.rs options_at: an infiltrator targets other players' cities, not at peace, not
+        # captured or robbed, and not in cool-down unless diplomacy is ignored
         if unit is not None and unit.has(UnitAbility.Infiltrate):
             if t.is_city and t.owner != player_id and t.owner != 0 and not has_peace_with(player, t.owner) \
-                    and not is_being_captured(state, t) and ImprovementEffect.robbed not in t.improvement.effects:
+                    and not is_being_captured(state, t) and ImprovementEffect.robbed not in t.improvement.effects \
+                    and (ignore_diplomacy or not in_cooldown_with(player, t.owner)):
                 out.append(t.coordinates)
             continue
-        if unit is not None and unit.has(UnitAbility.Drench):
-            if is_floodable(t):
-                out.append(t.coordinates)
+        # Drench adds a floodable tile; any other tile still offers its enemy unit
+        if unit is not None and unit.has(UnitAbility.Drench) and is_floodable(t):
+            out.append(t.coordinates)
             continue
         target = visible_unit(state, t, player_id)
         if target is None or target.owner == player_id:
@@ -442,12 +466,15 @@ def has_embark_improvement(tile) -> bool:
 def will_unit_embark(state, unit, target) -> int:
     """ActionUtils.WillUnitEmbark: 1 = embark, 2 = disembark, 0 = neither (spec 04 §3.1)."""
     player = state.player(unit.owner)
+    # the reference engine's step.rs move_action: a land unit embarks on a wet or water tile with an embark improvement on
+    # its own or a peaceful player's tile; a carrier lands on a city or dry land (Field, Mountain, Forest, Ice)
     if not unit.data.is_aquatic and not unit.has(UnitAbility.Fly) and not unit.has_follower and not unit.has_leader:
-        if (target.is_water or target.is_wetland()) and has_embark_improvement(target) and player is not None \
+        if (target.is_water or target.is_wet()) and has_embark_improvement(target) and player is not None \
                 and can_player_embark(player) and \
-                (target.improvement.owner == unit.owner or has_peace_with(player, target.improvement.owner)):
+                (target.owner == unit.owner or (target.owner != 0 and has_peace_with(player, target.owner))):
             return 1
-    if unit.data.is_vehicle and (target.is_city or (target.is_land and not target.is_wetland())):
+    if unit.data.is_vehicle and (target.is_city or (target.terrain in (Terrain.Field, Terrain.Mountain, Terrain.Forest,
+                                                                       Terrain.Ice) and not target.is_wet())):
         return 2
     return 0
 
@@ -524,29 +551,43 @@ def is_tile_accessible(state, tile, origin, s: PathSettings) -> bool:
     if s.unit is not None and s.unit.has(UnitAbility.Fly):
         return True
     if tile.improvement is not None and tile.improvement.data.has(ImprovementAbility.Bridge):
-        if tile.improvement.type != ImprovementType.Bridge or tile.matches_terrain(s.allowed_terrain):
+        if tile.improvement.type != ImprovementType.Bridge or tile.terrain in s.allowed_terrain or origin is None:
             return True
-        # Entering a bridge along its blocked axis is rejected.
-        dx, dy = tile.x - origin.x, tile.y - origin.y
-        horizontal = tile.bridge_horizontal
-        return (dy == 0) if horizontal else (dx == 0)
+        # the reference engine's movement.rs / routes.rs accessible: the bridge's axes come from its anchors (the
+        # neighbours that are not Water or Ocean) when it is crossed; land north and south refuses a step from the
+        # west or east, else land west and east refuses one from the north or south. Diagonal steps pass.
+        def anchor(dx, dy):
+            n = state.tile((tile.x + dx, tile.y + dy))
+            return n is not None and n.terrain not in (Terrain.Water, Terrain.Ocean)
+        north_south = anchor(0, -1) and anchor(0, 1)
+        west_east = not north_south and anchor(-1, 0) and anchor(1, 0)
+        dx, dy = origin.x - tile.x, origin.y - tile.y
+        return not ((north_south and dy == 0 and dx != 0) or (west_east and dx == 0 and dy != 0))
+    # the reference engine's movement.rs accessible: a wet tile (Flooded or Algae, forest included) takes a Wetland mover
+    wet = Terrain.Wetland in s.allowed_terrain and tile.is_wet()
     if not tile.is_water:
-        return tile.is_city or tile.matches_terrain(s.allowed_terrain)
-    if Terrain.Wetland in s.allowed_terrain and tile.is_wetland():
+        return tile.is_city or tile.terrain in s.allowed_terrain or wet
+    if wet:
         return True
-    if s.port_required_for_water and (origin is None or not origin.is_water):
-        u = s.unit
-        if not has_embark_improvement(tile):
-            return False
-        imp_owner = tile.improvement.owner
-        if imp_owner != me and not has_peace_with(s.player, imp_owner):
-            return False
-        if s.player is None or not can_player_embark(s.player):
-            return False
-        if u is not None and (u.has_follower or u.has_leader):
-            return False
-        return True
-    return tile.matches_terrain(s.allowed_terrain)
+    if s.port_required_for_water:
+        # the reference engine: a unit needs a port for every step onto water (movement.rs accessible), the router only
+        # for a step from dry land (routes.rs accessible); the port's tile is the mover's or a peaceful player's
+        if s.unit is not None:
+            needs_port = True
+        else:
+            needs_port = origin is None or (origin.terrain in (Terrain.Field, Terrain.Mountain, Terrain.Forest,
+                                                               Terrain.Ice) and not origin.is_wet())
+        if needs_port:
+            u = s.unit
+            if not has_embark_improvement(tile):
+                return False
+            if tile.owner != me and not has_peace_with(s.player, tile.owner):
+                return False
+            if s.player is None or not can_player_embark(s.player):
+                return False
+            if u is not None and (u.has_follower or u.has_leader):
+                return False
+    return tile.is_city or tile.terrain in s.allowed_terrain or wet
 
 
 def is_allowed_to_finish(state, tile, s: PathSettings) -> bool:
@@ -651,15 +692,16 @@ def get_path(state, start, dest, max_moves, unit=None, settings=None):
 # Economy: work, improvement levels, scores (spec 05 §3, §6)
 # =================================================================================================
 def improvement_score(state, tile) -> int:
-    """ScoreExtensions.CalculateImprovementScore 0x027e86b4 (+ GetPatinaScore)."""
+    """ScoreExtensions.CalculateImprovementScore 0x027e86b4 (+ GetPatinaScore), as the reference engine's economy.rs
+    improvement_score: 0 on a tile no player owns; a starving city's score is clamped at 0."""
     imp = tile.improvement
-    if imp is None:
+    if imp is None or tile.owner in (0, NATURE_PLAYER_ID):
         return 0
     data = imp.data
     if imp.type == ImprovementType.City:
         s = CITY_LEVEL_SCORE * imp.level + CITY_LEVEL_SCORE + imp.xp * CITY_XP_SCORE + imp.base_score
         if state.version >= 115 and imp.xp < 0:
-            s += imp.xp * CITY_STARVATION_PENALTY
+            s = max(0, s + imp.xp * CITY_STARVATION_PENALTY)
     else:
         s = imp.base_score
     if data.has(ImprovementAbility.Patina):
@@ -716,27 +758,30 @@ def adjacency_bonus(state, tile, data) -> int:
 
 
 def count_ice_tiles(state) -> int:
-    return sum(1 for t in state.map.tiles if t.terrain == Terrain.Ice)
+    """The reference engine's polaris.rs ice_bank_level: the tiles that are ice, or land (not water) of the Polaris
+    climate."""
+    polaris = int(TribeType.Polaris)
+    return sum(1 for t in state.map.tiles
+               if t.terrain == Terrain.Ice or (t.terrain not in (Terrain.Water, Terrain.Ocean) and t.climate == polaris))
 
 
 def calculate_improvement_level(state, tile) -> int:
-    """ActionUtils.CalculateImprovementLevel 0x02759f3c (spec 05 §3.3)."""
+    """ActionUtils.CalculateImprovementLevel 0x02759f3c (spec 05 §3.3), as the reference engine's economy.rs level_for:
+    a Lighthouse's level is its explorers + 1, a patina improvement's its age / growth rate, an adjacency
+    improvement's its adjacency bonus; then capped by maxLevel (+1 for a Fungi whose owner has Microbes) when
+    maxLevel > 0."""
     imp = tile.improvement
     data = imp.data
-    owner = state.player(tile.owner)
-    if imp.type == ImprovementType.City:
-        return imp.level
-    if imp.type == ImprovementType.LightHouse:
-        return len(tile.explorers) + 1
     if imp.type == ImprovementType.IceBank:
         return min(count_ice_tiles(state) // 20, data.max_level)
+    level = len(tile.explorers) + 1 if imp.type == ImprovementType.LightHouse else imp.level
     if data.has(ImprovementAbility.Patina):
-        if data.growth_rate <= 0:
-            return 0
-        return min((state.current_turn - imp.founded) // data.growth_rate, data.max_level)
-    if data.adjacency_improvements:
-        return min(adjacency_bonus(state, tile, data), max_level(state, data, owner))
-    return imp.level
+        level = (state.current_turn - imp.founded) // data.growth_rate if data.growth_rate > 0 else 0
+    elif data.adjacency_improvements:
+        level = adjacency_bonus(state, tile, data)
+    if data.max_level > 0:
+        level = min(level, max_level(state, data, state.player(tile.owner)))
+    return level
 
 
 def is_improvement_doubled(state, tile, data) -> bool:
@@ -777,15 +822,36 @@ def calculate_work_foreign(state, tile, player) -> int:
     original capital that is not occupied by the player's units."""
     if tile.owner == player.id:
         return calculate_work(state, tile, tile.improvement.level if tile.improvement else 0)
-    if tile.owner != 0 and tile.capital_of == tile.owner and not (tile.unit is not None and tile.unit.owner == player.id):
+    # the reference engine's turns.rs player_work: any unit there of someone but the capital's owner (Nature aside) stops it
+    if tile.owner != 0 and tile.capital_of == tile.owner and not (
+            tile.unit is not None and tile.unit.owner not in (NATURE_PLAYER_ID, tile.owner)):
         return income_from_embassy(state, state.player(tile.owner), player)
     return 0
 
 
 def raw_production(state, tile) -> int:
-    """TileDataExtensions.CalculateRawProduction (used by Infiltrate)."""
+    """TileDataExtensions.CalculateRawProduction as the reference engine's infiltrate.rs raw_production has it: a city's
+    level plus production, less 1 unless it is its owner's capital (start tile); an improvement with work and
+    adjacency improvements yields work x level."""
     imp = tile.improvement
-    return max(0, imp.level + imp.production - 1) if imp is not None else 0
+    if imp is None:
+        return 0
+    result = 0
+    if tile.is_city and tile.owner != 0:
+        p = state.player(tile.owner)
+        if p is None:
+            return 0
+        result = imp.level + imp.production - (1 if p.start_tile != tile.coordinates else 0)
+    data = imp.data
+    if data.work > 0 and data.adjacency_improvements:
+        result = max(0, data.work * imp.level)
+    return result
+
+
+def placement_accessible(state, unit, tile) -> bool:
+    """The reference engine's movement.rs placement_accessible: the unit's search profile accepts the tile, as its own
+    origin."""
+    return is_tile_accessible(state, tile, tile, settings_for_unit(state, unit))
 
 
 def income_for(state, player) -> int:
@@ -884,18 +950,23 @@ def meets_requirement(state, tile, data, player) -> bool:
 
 
 def meets_adjacency_requirement(state, tile, reqs) -> bool:
-    """GameLogicData.MeetsAdjacencyRequirement 0x0280ada4: some neighbour matches any requirement."""
+    """GameLogicData.MeetsAdjacencyRequirement 0x0280ada4 as the reference engine's menu.rs adjacency has it: some neighbour
+    (x outer, y inner) of the tile's own owner matches any requirement."""
     if not reqs:
         return True
-    for n in state.neighbors(tile.coordinates):
-        for r in reqs:
-            if r.improvement and n.improvement is not None and n.improvement.type == r.improvement \
-                    and n.owner == tile.owner:
-                return True
-            if r.terrain and n.terrain == r.terrain:
-                return True
-            if r.resource and n.resource == r.resource:
-                return True
+    x0, y0 = tile.coordinates
+    for x in (x0 - 1, x0, x0 + 1):
+        for y in (y0 - 1, y0, y0 + 1):
+            n = state.tile((x, y))
+            if (x, y) == (x0, y0) or n is None or n.owner != tile.owner:
+                continue
+            for r in reqs:
+                if r.improvement and n.improvement is not None and n.improvement.type == r.improvement:
+                    return True
+                if r.terrain and n.terrain == r.terrain:
+                    return True
+                if r.resource and n.resource == r.resource:
+                    return True
     return False
 
 
@@ -1030,14 +1101,14 @@ def can_disembark(state, unit) -> bool:
     if unit.passenger is None:
         return False
     tile = state.tile(unit.coordinates)
-    if tile.is_wetland():
+    if tile.is_wet():                               # the reference engine's menu.rs: aquarion.rs wetland
         return True
     return tile.improvement is not None and tile.improvement.data.has(ImprovementAbility.Bridge)
 
 
 def is_freezable_unit(state, unit, player) -> bool:
-    return unit.owner != player.id and not has_peace_with(player, unit.owner) and \
-        not unit.has_effect(UnitEffect.Frozen)
+    """The reference engine's polaris.rs freezable: not the player's, not at peace or in cool-down with it, not frozen."""
+    return not has_active_peace_treaty(state, unit, player) and not unit.has_effect(UnitEffect.Frozen)
 
 
 def is_freezable(state, tile, player, only_owned=False) -> bool:

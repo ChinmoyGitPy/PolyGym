@@ -20,7 +20,7 @@
 //   ScoutMove: i0=unit id, i1=remaining, i2=seed (uint32 bits), a=frm, path
 //   PoisonUnit: a=origin, b=target     FreezeUnit: a=origin (may be NULL_XY), b=target, i0=damage
 //   FreezeArea: a, i0=radius, f0=freeze_units, f1=only_owned     BreakIceArea: a, i0=radius
-//   ClearTileEffect: a, i0=effect      Eat: i0=eater id
+//   ClearTileEffect: a, i0=effect      Eat: i0=eater id      ChangeClimate: a, i0=climate
 #pragma once
 
 #include <vector>
@@ -36,6 +36,7 @@ inline void push(GameState& st, Action&& a) { st.action_stack.push_back(std::mov
 inline void push(GameState& st, const Action& a) { st.action_stack.push_back(a); }
 void push_sub(GameState& st, std::vector<Action>& actions);
 void drain(GameState& st);
+bool choice_pending(const GameState& st);
 
 // Action constructors (Python class names).
 Action make(AK kind, int pid);
@@ -48,7 +49,7 @@ Action at_i0(AK kind, int pid, XY coords, int v);
 Action update_city_connections(int pid, const std::vector<int>& ids);
 Action run_deferred(int pid);
 Action train(int pid, int utype, XY coords, int cost);
-Action train_home(int pid, int utype, XY coords, int cost, XY home);
+Action train_facing(int pid, int utype, XY coords, int cost, XY facing_target);
 Action move(int pid, int unit_id, const std::vector<XY>& path, int reason = MoveReason::Command);
 Action attack(int pid, XY origin, XY target, int damage, bool move_to = false);
 Action build(int pid, int itype, XY coords, bool deduct_cost = true);
@@ -69,8 +70,9 @@ void area_damage(GameState& st, int attacker_index);
 void update_tentacles(GameState& st);
 int tentacle_owner(GameState& st, const Tile& tile, const Player& player);     // tile index or -1
 void push_game_over_if_won(GameState& st, int pid);
-void infiltrate(GameState& st, int pid, XY origin, XY target);
+Action infiltrate(int pid, XY origin, XY target);   // the reference engine's infiltrate.rs: the Infiltrate action
 void train_on_occupied_space(GameState& st, int pid, XY coords, int utype);
+void make_exhausted(GameState& st, Unit& unit);   // the reference engine's units.rs make_exhausted
 
 }  // namespace A
 }  // namespace pg

@@ -21,6 +21,8 @@ struct IllegalActionError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// STREAM_MAP and STREAM_GAME are no longer drawn (System.Random(seed) gives both, as the reference engine draws them) but
+// stay reserved so the other streams keep their numbers.
 constexpr int STREAM_MAP = 1, STREAM_GAME = 2, STREAM_TRIBES = 3, STREAM_POLICY = 100;
 constexpr int MAX_BOT_COMMANDS_PER_ADVANCE = 50000;
 
@@ -63,6 +65,7 @@ public:
 
     const std::vector<uint8_t>& action_mask();
     std::vector<int64_t> legal_actions();
+    const std::vector<int64_t>& legal_actions_ref();   // the same, without a copy (valid until the next change)
     Command decode(int action);
 
     void step(int action);
@@ -87,6 +90,7 @@ private:
     bool mask_valid_ = false;
     std::vector<uint8_t> mask_;
     std::vector<std::pair<int, Command>> legal_;
+    std::vector<int64_t> legal_ids_;   // legal_'s action ids, sorted and unique (set with mask_)
 
     void notify(const Command& cmd);
     void run_nature();

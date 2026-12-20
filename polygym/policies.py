@@ -31,13 +31,18 @@ class RandomPolicy:
         self.rng.seed(seed)
 
     def __call__(self, engine, player_id):
-        legal = engine.get_legal_actions()
+        # on a Python list (the ids are few, and NumPy calls on tiny arrays cost more than the work); the ids are
+        # sorted and unique, so "the others" are the list without end turn, in order
+        legal = engine.get_legal_actions().tolist()
         end = engine.end_turn_action
-        can_end = bool((legal == end).any())
-        others = legal[legal != end]
-        if others.size == 0 or (can_end and self.rng.random() < self.end_turn_prob):
+        can_end = end in legal
+        n_others = len(legal) - 1 if can_end else len(legal)
+        if n_others == 0 or (can_end and self.rng.random() < self.end_turn_prob):
             return int(end) if can_end else int(legal[0])
-        return int(others[self.rng.randrange(others.size)])
+        k = self.rng.randrange(n_others)
+        if can_end and k >= legal.index(end):
+            k += 1                                        # skip end turn
+        return int(legal[k])
 
 
 class PassivePolicy:
@@ -47,9 +52,9 @@ class PassivePolicy:
         pass
 
     def __call__(self, engine, player_id):
-        legal = engine.get_legal_actions()
+        legal = engine.get_legal_actions().tolist()
         end = engine.end_turn_action
-        return int(end) if (legal == end).any() else int(legal[0])
+        return int(end) if end in legal else int(legal[0])
 
 
 def _fallback(engine, mask):

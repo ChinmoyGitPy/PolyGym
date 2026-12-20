@@ -32,12 +32,16 @@ bool fail(std::string* err, const char* msg) {
     return false;
 }
 
+}  // namespace
+
 bool passes_basic_validation(const GameState& st, int pid, std::string* err) {
     if (st.state != GameStateState::Started) return fail(err, "game not running");
     if (pid != st.current_player().id) return fail(err, ERR_PLAYER_MISMATCH);
     if (pending_trigger(st, pid) != nullptr) return fail(err, ERR_TRIGGER_EXISTS);
     return true;
 }
+
+namespace {
 
 Unit* own_unit_at(GameState& st, int pid, XY coords) {
     Tile* t = st.tile(coords);
@@ -96,27 +100,42 @@ int ruins_reward(GameState& st, int pid, const Tile& tile) {
         int j = st.random_hash.range_int(i, n, {tile.x, tile.y, i});
         std::swap(rewards[i], rewards[j]);
     }
-    for (int r : rewards) {
-        if (r == RuinsReward::Resources) return r;
-        if (r == RuinsReward::PopulationGrowth) return r;
-        if (r == RuinsReward::Swordsman) {
-            if (!tile.is_water()) {
-                for (const auto& o : st.players)
-                    if (o.id != pid && o.id != NATURE_PLAYER_ID && R::is_alive(st, o)) return r;
-            }
-        } else if (r == RuinsReward::Battleship) {
-            if (tile.is_water() && R::movement_unlocked(player, Terrain::Water)) return r;
-        } else if (r == RuinsReward::Explorer) {
-            for (int ti : st.area(tile.xy(), 2, true, false))
-                if (!st.tiles[ti].get_explored(pid)) return r;
-        } else if (r == RuinsReward::FreeTech) {
-            if (!R::unlockable_tech(player).empty()) return r;
-        }
-    }
+    for (int r : rewards)
+        if (ruins_reward_valid(st, player, tile, r)) return r;
     return RuinsReward::Resources;
 }
 
-bool is_valid(GameState& st, const Command& c, std::string* err) {
+// the reference engine's ruins.rs select_reward: the Swordsman on land while any other player, Nature included, lives; the
+// Battleship on water to a player who moves on Ocean; the Explorer with a neighbour the player can move on (or a
+// bridge) and an unexplored tile within two; a free tech while one is left to learn.
+bool ruins_reward_valid(GameState& st, const Player& player, const Tile& tile, int r) {
+    const int pid = player.id;
+    if (r == RuinsReward::Swordsman) {
+        if (tile.is_water()) return false;
+        for (const auto& o : st.players)
+            if (o.id != pid && R::is_alive(st, o)) return true;
+        return false;
+    }
+    if (r == RuinsReward::Battleship) return tile.is_water() && R::movement_unlocked(player, Terrain::Ocean);
+    if (r == RuinsReward::Explorer) {
+        bool passable = false;
+        for (int ti : st.area(tile.xy(), 1, true, false)) {
+            const Tile& n = st.tiles[ti];
+            if (R::movement_unlocked(player, n.terrain) || (n.has_imp && n.imp.data().has(ImprovementAbility::Bridge))) {
+                passable = true;
+                break;
+            }
+        }
+        if (!passable) return false;
+        for (int ti : st.area(tile.xy(), 2, true, false))
+            if (!st.tiles[ti].get_explored(pid)) return true;
+        return false;
+    }
+    if (r == RuinsReward::FreeTech) return !R::unlockable_tech(player).empty();
+    return true;
+}
+
+bool is_valid(GameState& st, const Command& c, std::string* err, std::vector<XY>* move_path) {
     PG_PROF("C::is_valid");
     int pid = c.pid;
     switch (c.type) {
@@ -128,6 +147,7 @@ bool is_valid(GameState& st, const Command& c, std::string* err) {
             std::vector<XY> path;
             if (!R::get_path(st, c.a, c.b, R::get_movement(st, *u), *u, &path) || path.size() <= 1)
                 return fail(err, "no path");
+            if (move_path != nullptr) move_path->swap(path);
             return true;
         }
         case CommandType::Attack: {
@@ -225,6 +245,11 @@ bool is_valid(GameState& st, const Command& c, std::string* err) {
                 return fail(err, "no such unit");
             const UnitData& target = DATA.units[c.arg];
             if (p->currency < target.cost) return fail(err, "cannot afford");
+            if (u->has(UnitAbility::Grow)) return fail(err, "a growing unit");   // it grows by itself
+            {   // own or a peaceful player's territory (the reference engine's menu.rs)
+                const int owner = st.at(c.a).owner;
+                if (owner != pid && !R::has_peace_with(p, owner)) return fail(err, "not in own or peaceful territory");
+            }
             if (target.upgrades_from != u->type) return fail(err, "not an upgrade of this unit");
             if (!contains(R::unlocked_upgrades_for_unit(st, *p, u->type), c.arg)) return fail(err, "upgrade not unlocked");
             return true;
@@ -351,7 +376,7 @@ bool is_valid(GameState& st, const Command& c, std::string* err) {
     }
 }
 
-void execute(GameState& st, const Command& c) {
+void execute(GameState& st, const Command& c, const std::vector<XY>* move_path) {
     int pid = c.pid;
     switch (c.type) {
         case CommandType::Move: {
@@ -366,7 +391,10 @@ void execute(GameState& st, const Command& c) {
                 return;
             }
             std::vector<XY> path;
-            R::get_path(st, c.a, c.b, R::get_movement(st, u), u, &path);
+            if (move_path != nullptr)
+                path = *move_path;   // the validation's search, on this same state
+            else
+                R::get_path(st, c.a, c.b, R::get_movement(st, u), u, &path);
             A::push(st, A::move(pid, u.id, path, MoveReason::Command));
             if (u.has(UnitAbility::Hide) && !u.has_effect(UnitEffect::Invisible)) A::push(st, A::at(AK::Hide, pid, c.a));
             return;
@@ -381,39 +409,40 @@ void execute(GameState& st, const Command& c) {
             if (atk.has(UnitAbility::Consumed)) A::push(st, A::at(AK::KillUnit, pid, c.a));
             if (atk.has(UnitAbility::Infiltrate) ||
                 (atk.passenger >= 0 && st.units[atk.passenger].has(UnitAbility::Infiltrate))) {
+                // the reference engine's attack.rs attack_command: the Infiltrate action, then the attack's diplomacy on top
+                A::push(st, A::infiltrate(pid, c.a, c.b));
                 atk.attacked = true;
                 atk.moved = true;
                 A::modify_relations_from_attack(st, *player, ttile.owner);
-                A::infiltrate(st, pid, c.a, c.b);
                 return;
             }
-            if (di >= 0 && R::has_active_peace_treaty(st, st.units[di], player)) {
-                atk.attacked = true;
-                atk.moved = true;
-                A::modify_relations_from_attack(st, *player, st.units[di].owner);
-                return;
-            }
-            if (di < 0) {   // Drench on an empty floodable tile
-                atk.moved = !atk.has(UnitAbility::Escape);
-                atk.attacked = true;
-                A::push(st, A::attack(pid, c.a, c.b, 0));
-                return;
-            }
-            Unit& dfd = st.units[di];
-            A::modify_relations_from_attack(st, *player, dfd.owner);
-            R::BattleResults res = R::battle_results(st, atk, dfd, true, false);
-            bool kill = res.attack_damage >= dfd.health;
-            if (atk.has(UnitAbility::Convert) && !kill && dfd.owner != NATURE_PLAYER_ID) {
-                Action cv = A::make(AK::Convert, pid);
-                cv.a = c.a;
-                cv.b = c.b;
-                A::push(st, std::move(cv));
-                if (res.reset_pacifist) A::reset_pacifist(st, player);
-                return;
+            // the reference engine's attack.rs attack_command: only a defender not at peace (nor the attacker's own) is fought,
+            // with the attack's diplomacy; otherwise (an empty or peaceful drenched tile) the attack still runs with no
+            // damage, so a Drench still floods the tile, and the kill flag stays set as the engine leaves it
+            int dealt = 0, back = 0;
+            bool advance = false, reset = false, kill = true;
+            const bool fought = di >= 0 && !R::has_active_peace_treaty(st, st.units[di], player);
+            int dfd_owner = di >= 0 ? st.units[di].owner : 0;
+            if (fought) {
+                Unit& dfd = st.units[di];
+                A::modify_relations_from_attack(st, *player, dfd.owner);
+                R::BattleResults res = R::battle_results(st, atk, dfd, true, false);
+                dealt = res.attack_damage;
+                back = res.retaliation_damage;
+                advance = res.move_to_defeated_tile;
+                reset = res.reset_pacifist;
+                kill = dealt >= dfd.health;
+                if (atk.has(UnitAbility::Convert) && !kill && dfd.owner != NATURE_PLAYER_ID) {
+                    // the Convert goes first, then the rest of the attack (the hit runs first)
+                    Action cv = A::make(AK::Convert, pid);
+                    cv.a = c.a;
+                    cv.b = c.b;
+                    A::push(st, std::move(cv));
+                }
             }
             atk.moved = !atk.has(UnitAbility::Escape);
             if (atk.has(UnitAbility::Skate) && atk.has(UnitAbility::Escape)) {
-                const Tile& t = res.move_to_defeated_tile ? ttile : st.at(c.a);
+                const Tile& t = advance ? ttile : st.at(c.a);
                 atk.moved = t.terrain != Terrain::Ice;
             }
             if (atk.has_effect(UnitEffect::DoubleReady)) {
@@ -423,9 +452,10 @@ void execute(GameState& st, const Command& c) {
                 atk.attacked = true;
             }
             if (kill && atk.has(UnitAbility::Persist)) {
-                std::vector<XY> others =
-                    R::attack_options_at(st, pid, res.move_to_defeated_tile ? c.b : c.a, atk.data().range,
-                                         atk.data().range >= atk.data().sight_range(), &atk);
+                // Persist: another target in range from where the unit ends up keeps it able to attack (hidden tiles
+                // count when its range is within its sight)
+                std::vector<XY> others = R::attack_options_at(st, pid, advance ? c.b : c.a, atk.data().range,
+                                                              atk.data().range <= atk.data().sight_range(), &atk);
                 for (XY o : others) {
                     if (o != c.b) {
                         atk.attacked = false;
@@ -433,7 +463,7 @@ void execute(GameState& st, const Command& c) {
                     }
                 }
             }
-            if (kill && atk.has(UnitAbility::Eat) && dfd.owner != NATURE_PLAYER_ID) {
+            if (fought && kill && atk.has(UnitAbility::Eat) && dfd_owner != NATURE_PLAYER_ID) {
                 const Unit* tail = &atk;
                 while (tail->has_follower() && st.find_unit(tail->follower) != nullptr) tail = st.find_unit(tail->follower);
                 A::push(st, A::with_i0(AK::Eat, pid, tail->id));
@@ -442,17 +472,17 @@ void execute(GameState& st, const Command& c) {
                 Action fu = A::make(AK::FreezeUnit, pid);
                 fu.a = c.a;
                 fu.b = c.b;
-                fu.i0 = res.attack_damage;
+                fu.i0 = dealt;
                 A::push(st, std::move(fu));
                 if (atk.has_effect(UnitEffect::Invisible)) A::push(st, A::at(AK::Reveal, pid, c.a));
-                if (res.reset_pacifist) A::reset_pacifist(st, player);
+                if (reset) A::reset_pacifist(st, player);
                 return;
             }
-            if (res.move_to_defeated_tile)
+            if (advance)
                 A::push(st, A::move(pid, atk.id, {c.a, c.b}, MoveReason::Attack));
-            else if (res.retaliation_damage >= 1)
-                A::push(st, A::attack(dfd.owner, c.b, c.a, res.retaliation_damage));
-            if (atk.has(UnitAbility::Splash)) {
+            else if (back >= 1)
+                A::push(st, A::attack(dfd_owner, c.b, c.a, back));
+            if (atk.has(UnitAbility::Splash) && atk.data().range > 1) {
                 for (int ti : st.area(c.b, 1, true, false)) {
                     const Tile& t = st.tiles[ti];
                     if (t.unit < 0 || R::has_active_peace_treaty(st, st.units[t.unit], player)) continue;
@@ -467,9 +497,9 @@ void execute(GameState& st, const Command& c) {
                     A::push(st, A::attack(pid, c.a, t.xy(), sr.floored_half_attack_damage()));
                 }
             }
-            A::push(st, A::attack(pid, c.a, c.b, res.attack_damage, res.move_to_defeated_tile));
+            A::push(st, A::attack(pid, c.a, c.b, dealt, advance));
             if (atk.has_effect(UnitEffect::Invisible)) A::push(st, A::at(AK::Reveal, pid, c.a));
-            if (res.reset_pacifist) A::reset_pacifist(st, player);
+            if (reset) A::reset_pacifist(st, player);
             return;
         }
         case CommandType::Train: A::push(st, A::train(pid, c.arg, c.a, DATA.units[c.arg].cost)); return;
@@ -486,7 +516,7 @@ void execute(GameState& st, const Command& c) {
             // CaptureCommand.ExecuteDefault 0x02795830
             Tile& tile = st.at(c.a);
             Unit& u = st.units[tile.unit];
-            u.make_exhausted();
+            A::make_exhausted(st, u);
             A::push(st, A::update_city_connections(pid, {pid, tile.owner}));
             A::push(st, A::make(AK::UpdateRoutes, pid));
             A::push(st, A::at(AK::CaptureCity, pid, c.a));
@@ -524,6 +554,9 @@ void execute(GameState& st, const Command& c) {
         case CommandType::ExamineRuins: {
             int reward = ruins_reward(st, pid, st.at(c.a));
             A::push(st, A::at_i0(AK::ExamineRuins, pid, c.a, reward));
+            const Tile& rt = st.at(c.a);   // the reference engine's ruins.rs: an invisible examiner is revealed first
+            if (rt.unit >= 0 && st.units[rt.unit].has_effect(UnitEffect::Invisible))
+                A::push(st, A::at(AK::Reveal, pid, c.a));
             return;
         }
         case CommandType::Upgrade: {
@@ -608,7 +641,13 @@ void execute(GameState& st, const Command& c) {
             A::push(st, A::make(AK::UpdateRoutes, c.arg));
             A::push(st, A::with_i0(AK::BreakPeace, pid, c.arg));
             return;
-        case CommandType::EstablishEmbassy: A::push(st, A::with_i0(AK::EstablishEmbassy, pid, c.arg)); return;
+        case CommandType::EstablishEmbassy: {
+            // the reference engine's step.rs: the embassy, then the host's Meet with the builder on top (it runs first)
+            A::push(st, A::with_i0(AK::EstablishEmbassy, pid, c.arg));
+            const Player* o = st.player(c.arg);
+            if (o != nullptr) A::push(st, A::at_i0(AK::Meet, c.arg, o->start_tile, pid));
+            return;
+        }
         case CommandType::Hide: A::push(st, A::at(AK::Hide, pid, c.a)); return;
         case CommandType::DestroyEmbassy: A::push(st, A::with_i0(AK::DestroyEmbassy, pid, c.arg)); return;
         case CommandType::Stay: {

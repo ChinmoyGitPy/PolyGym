@@ -240,3 +240,20 @@ def test_infos_never_share_the_mask_array():
     _, r, _, _, info1 = env.step(bad)
     assert r == -0.1 and info1["action_mask"] is not info0["action_mask"]
     assert info1["action_mask"] is not env.action_masks()
+
+
+def test_legal_actions_are_the_mask_entries(backend):
+    env = PolytopiaEnv(tribes=("imperius", "bardur", "oumaji"), opponents="random", max_turns=4, backend=backend)
+    _, info = env.reset(seed=4)
+    rng = np.random.default_rng(0)
+    done = False
+    while not done:
+        legal = env.legal_actions()
+        assert legal.dtype == np.int64
+        assert np.array_equal(legal, np.flatnonzero(info["action_mask"]))
+        assert np.array_equal(legal, np.flatnonzero(env.action_masks()))
+        legal[:] = -1                                 # a copy: the env keeps its own
+        legal = env.legal_actions()
+        _, _, term, trunc, info = env.step(int(legal[rng.integers(legal.size)]))
+        done = term or trunc
+    assert np.array_equal(env.legal_actions(), np.flatnonzero(env.action_masks()))

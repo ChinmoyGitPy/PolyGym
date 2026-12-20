@@ -13,9 +13,9 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 
 #include "primitives.hpp"
+#include "profile.hpp"
 
 namespace pg {
 namespace {
@@ -122,30 +122,19 @@ struct Continent {
         bool alien_fallback = has_alien_climate && requires_fallback;
         climate = alien_fallback ? 7 : climate_;   // Imperius
         skin = alien_fallback ? 0 : skin_;
+        // the reference engine's candidate.rs apply_tribe: Aquacrop's base chance of 0.3 for every tribe, then each
+        // modifier multiplies a non-zero default or replaces a zero one.
+        aquacrop = F(0.3);
+        auto modify = [](float cur, float v) { return cur > 0.0f ? cur * v : v; };
         for (const auto& kv : tribe.terrain_modifier) {   // SetTerrainModifiers 0x027f18b0
             int t = kv.first;
-            float v = F(kv.second);
-            if (t == WATER && v > 1.0) {
-                water = v * F(0.2);
-            } else if (t == OCEAN && v > 1.0) {
-                ocean = v * ocean;
-            } else if (t == FIELD) {
-                field = v * field;
-            } else if (t == MOUNTAIN) {
-                mountain = v * mountain;
-            } else if (t == FOREST) {
-                forest = v * forest;
-            } else if (t == ICE) {
-                ice = v * ice;
-            }
+            float* p = t == WATER ? &water : t == OCEAN ? &ocean : t == FIELD ? &field : t == MOUNTAIN ? &mountain
+                     : t == FOREST ? &forest : t == ICE ? &ice : nullptr;
+            if (p) *p = modify(*p, F(kv.second));
         }
         for (const auto& kv : tribe.resource_modifier) {   // SetResourceModifiers 0x027f1ac8
             float* p = resource_ptr(kv.first);
-            if (p) {
-                float cur = *p;
-                float base = cur > 0.0 ? cur : F(1.0);
-                *p = F(kv.second) * base;
-            }
+            if (p) *p = modify(*p, F(kv.second));
         }
         tiles.push_back(start);
     }
@@ -264,6 +253,7 @@ private:
 
     // ---- coordinates -----------------------------------------------------------------------------
     void clear_map() {   // ClearMapData
+        PG_PROF("mapgen: clear_map");
         tiles.assign(static_cast<size_t>(W) * H, GenTile());
         for (int i = 0; i < W * H; ++i) {
             tiles[i].x = pymod(i, W);
@@ -273,14 +263,30 @@ private:
     int tile_index(int x, int y) const { return (0 <= x && x < W && 0 <= y && y < H) ? y * W + x : -1; }
     GenTile& at(XY c) { return tiles[c.y * W + c.x]; }
 
+    // Tile indices kept inline (a radius-3 square at most): the generator asks for thousands of small areas per map,
+    // and a vector for each was most of its time.
+    struct Area {
+        int idx[49];
+        int n = 0;
+        const int* begin() const { return idx; }
+        const int* end() const { return idx + n; }
+        int* begin() { return idx; }
+        int* end() { return idx + n; }
+        int size() const { return n; }
+        bool empty() const { return n == 0; }
+        int operator[](int i) const { return idx[i]; }
+        void push_back(int v) { idx[n++] = v; }
+    };
+
     // MapDataExtensions.GetAreaPreallocated (0x027c2930): x outer, y inner, in-bounds only.
-    std::vector<int> area(int cx, int cy, int r, bool include_center) const {
-        std::vector<int> out;
+    Area area(int cx, int cy, int r, bool include_center) const {
+        if (r > 3) throw std::logic_error("area radius above 3");
+        Area out;
         for (int dx = -r; dx <= r; ++dx) {
             for (int dy = -r; dy <= r; ++dy) {
                 if (dx == 0 && dy == 0 && !include_center) continue;
                 int i = tile_index(cx + dx, cy + dy);
-                if (i >= 0) out.push_back(i);
+                if (i >= 0) out.idx[out.n++] = i;
             }
         }
         return out;
@@ -291,13 +297,15 @@ private:
     static bool is_city(const GenTile& t) { return t.has_imp && t.imp.type == CITY; }
 
     template <class T>
-    void shuffle(std::vector<T>& lst) {   // MapGenerator.Shuffle 0x027cdd14
-        int n = static_cast<int>(lst.size());
+    void shuffle(T* lst, int n) {   // MapGenerator.Shuffle 0x027cdd14
         for (int i = 0; i < n - 1; ++i) {
             int j = rgu_range_int(rng_, i, n);
             std::swap(lst[i], lst[j]);
         }
     }
+    template <class T>
+    void shuffle(std::vector<T>& lst) { shuffle(lst.data(), static_cast<int>(lst.size())); }
+    void shuffle(Area& a) { shuffle(a.idx, a.n); }
 
     template <class Pred>
     bool near(const GenTile& t, int r, bool center, Pred pred) const {
@@ -318,6 +326,7 @@ private:
 
     // ---- capitals ----------------------------------------------------------------------------------
     std::vector<int> capital_positions(int P) {   // GeneratePlayerCapitalPositions 0x027ce300
+        PG_PROF("mapgen: capital_positions");
         int g = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(P))));   // FCVTPS: ceil
         int D = domain_size(W, P);
         if (D < 3) throw std::runtime_error("domain size too small");
@@ -394,6 +403,7 @@ private:
     }
 
     std::vector<int> suburbs(const std::vector<int>& caps, int count, std::vector<int>& land) {   // 0x027d27c4
+        PG_PROF("mapgen: suburbs");
         int P = static_cast<int>(players_.size());
         std::vector<int> allsub;
         std::vector<std::vector<int>> per(P);
@@ -469,6 +479,7 @@ private:
     }
 
     void pre_terrain_cities(std::vector<int>& cities, int count) {   // GeneratePreTerrainCities 0x027d3928
+        PG_PROF("mapgen: pre_terrain_cities");
         std::vector<int> idx;
         for (int y = 1; y < H - 1; ++y)
             for (int x = 1; x < W - 1; ++x) idx.push_back(x + W * y);
@@ -484,13 +495,17 @@ private:
 
     // ---- noise -------------------------------------------------------------------------------------
     std::vector<float> make_noise(const std::vector<int>& land, double wetness) {   // GenerateNoise 0x027cde18
+        PG_PROF("mapgen: make_noise");
         float wet = F(wetness);
-        std::unordered_set<int> landset(land.begin(), land.end());
+        // membership only: flags per tile (an index off the map, from a capital's neighbour list, matches nothing)
+        std::vector<uint8_t> landset(static_cast<size_t>(W) * H, 0);
+        for (int v : land)
+            if (v >= 0 && v < W * H) landset[v] = 1;
         std::vector<float> out;
         out.reserve(static_cast<size_t>(W) * H);
         for (int i = 0; i < W * H; ++i) {
             float v = rgu_value(rng_);
-            if (landset.count(i)) {
+            if (landset[i]) {
                 float a = F(1.0) - wet;
                 float b = a * v;
                 float c = b + wet;
@@ -503,6 +518,7 @@ private:
     }
 
     void smooth(std::vector<float>& noise, const std::vector<int>& land, int iters, double ssv_d) {   // 0x027cdf24
+        PG_PROF("mapgen: smooth");
         float ssv = F(ssv_d);
         int n = static_cast<int>(noise.size());
         for (int it = 0; it < iters; ++it) {
@@ -563,6 +579,7 @@ private:
     void terrain_from_noise(const std::vector<float>& noise, const std::vector<int>& cities,
                             const std::vector<int>& caps, const std::vector<int>& land, double wetness,
                             double shallows) {   // 0x027d410c
+        PG_PROF("mapgen: terrain_from_noise");
         std::vector<float> srt = noise;
         std::sort(srt.begin(), srt.end());
         int n = static_cast<int>(noise.size());
@@ -573,10 +590,12 @@ private:
         float sb = sa * F(wi);
         int si = mathf_round_to_int(sb);
         float shallow_thr = srt.at(si);
-        std::unordered_set<int> cityset(cities.begin(), cities.end());
+        std::vector<uint8_t> cityset(tiles.size(), 0);   // membership only
+        for (int c : cities)
+            if (c >= 0 && c < static_cast<int>(tiles.size())) cityset[c] = 1;
         for (int i = 0; i < static_cast<int>(tiles.size()); ++i) {
             GenTile& t = tiles[i];
-            if (!cityset.count(i)) {
+            if (!cityset[i]) {
                 float v = noise[i];
                 if (v >= shallow_thr) {
                     if (v >= water_thr) {
@@ -612,6 +631,7 @@ private:
     }
 
     void post_terrain_cities(int count) {   // AddPostTerrainCities 0x027d45d4
+        PG_PROF("mapgen: post_terrain_cities");
         std::vector<int> spots;
         for (int i = 0; i < static_cast<int>(tiles.size()); ++i)
             if (valid_city_location(tiles[i])) spots.push_back(i);
@@ -630,6 +650,7 @@ private:
 
     // ---- climates / terrain --------------------------------------------------------------------------
     void add_climates() {   // AddClimates 0x027cfc00
+        PG_PROF("mapgen: add_climates");
         bool normal_exists = false;
         for (const auto& p : players_)
             if (!DATA.tribes[p.tribe].has(TribeAbility::AlienClimate)) normal_exists = true;
@@ -663,15 +684,17 @@ private:
                 XY ck = c.tiles[k];
                 const GenTile& t = at(ck);
                 int tx = t.x, ty = t.y;
-                std::vector<int> nb = area(tx, ty, 1, false);
-                std::vector<int> cand;
+                const Area nb = area(tx, ty, 1, false);
+                Area cand;
                 for (int a : nb)
                     if (tiles[a].climate == 0 && tiles[a].altitude >= 0) cand.push_back(a);
                 if (cand.empty()) {
                     for (int a : nb)
                         if (tiles[a].climate == 0) cand.push_back(a);
                     if (cand.empty()) {
-                        erase_first(c.tiles, XY(tx, ty));
+                        // c.tiles[k] is (tx, ty) and a tile is listed once (it joins a list only while its climate
+                        // is unset, and joining sets it), so this is the erase_first of the original by index
+                        c.tiles.erase(c.tiles.begin() + k);
                         budget -= 1;
                         continue;   // same continent again (j unchanged)
                     }
@@ -705,6 +728,7 @@ private:
     }
 
     void add_terrain() {   // AddTerrain 0x027ca724 (+ patchContinents 0x027d6de0)
+        PG_PROF("mapgen: add_terrain");
         for (int ci : continents_) {
             pool_[ci].land_tile_count = 0;
             pool_[ci].tiles.clear();
@@ -751,6 +775,7 @@ private:
     }
 
     void make_ocean(bool convert_shallows) {   // MakeOcean 0x027cadc0
+        PG_PROF("mapgen: make_ocean");
         int n = static_cast<int>(tiles.size());
         for (int i = 0; i < n; ++i) {
             GenTile& t = tiles[i];
@@ -788,15 +813,20 @@ private:
             return;
         }
         const Continent& c = pool_[t.continent];
-        std::vector<int> cands;
+        int cands[32];
+        int n_cands = 0;
         int i = 0;
         for (const auto& rr : DATA.resource_order) {
             int r = rr.first;
             const std::vector<int>& req = rr.second;
             float m = c.resource_mod(r);
+            if (m == 0.0) {   // the hash value would only be compared with m: skip computing it
+                i += 1;
+                continue;
+            }
             float hv = h.value({t.x, t.y, i});
             i += 1;
-            if (m == 0.0 || hv > m) continue;
+            if (hv > m) continue;
             if (r == RES_WHALE) {
                 bool blocked = false;
                 for (int a : area(t.x, t.y, 1, false)) {
@@ -808,21 +838,26 @@ private:
                 }
                 if (blocked) continue;
             }
-            if (req.empty() || contains(req, static_cast<int>(t.terrain))) cands.push_back(r);
+            if (req.empty() || contains(req, static_cast<int>(t.terrain))) {
+                if (n_cands == 32) throw std::logic_error("more than 32 resource candidates");
+                cands[n_cands++] = r;
+            }
         }
-        if (cands.empty()) return;
-        int k = h.range_int(0, static_cast<int>(cands.size()), {t.x, t.y, i});
+        if (n_cands == 0) return;
+        int k = h.range_int(0, n_cands, {t.x, t.y, i});
+        if (k < 0 || k >= n_cands) throw std::out_of_range("resource candidate index");
         t.has_imp = false;
-        t.resource = cands.at(k);
+        t.resource = cands[k];
     }
 
     void add_resources() {   // AddResources 0x027cb130
+        PG_PROF("mapgen: add_resources");
         float rich = F(s.richness);
         std::vector<char> visited(tiles.size(), 0);
         std::vector<int> cities;
         for (int ti = 0; ti < static_cast<int>(tiles.size()); ++ti) {
             if (is_city(tiles[ti])) {
-                std::vector<int> ar = area(tiles[ti].x, tiles[ti].y, 1, false);
+                const Area ar = area(tiles[ti].x, tiles[ti].y, 1, false);
                 for (int a : ar) {
                     float v = rgu_value(rng_);
                     if (v < rich && !visited[a] && tiles[a].resource == 0 && !tiles[a].has_imp) add_resource(a);
@@ -833,7 +868,7 @@ private:
         }
         float third = rich / F(3.0);
         for (int ci : cities) {
-            std::vector<int> ar = area(tiles[ci].x, tiles[ci].y, 2, false);
+            const Area ar = area(tiles[ci].x, tiles[ci].y, 2, false);
             for (int a : ar) {
                 if (!tiles[a].has_imp) {
                     float v = rgu_value(rng_);
@@ -851,9 +886,11 @@ private:
     }
 
     void add_starting_resources(const GPlayer& p, std::vector<int> res) {   // addStartingResourcesToCapital
+        PG_PROF("mapgen: add_starting_resources");
         XY st = p.start_tile;
         if (st.null()) throw std::runtime_error("player without a start tile");
-        std::vector<int> ar = area(st.x, st.y, 1, false);
+        const Area around = area(st.x, st.y, 1, false);
+        std::vector<int> ar(around.begin(), around.end());
         shuffle(ar);
         int i = 0;
         while (i < static_cast<int>(ar.size())) {   // 1) an existing matching resource satisfies a requirement
@@ -917,6 +954,7 @@ private:
     }
 
     void add_ruins(int amount) {   // AddRuins 0x027cd3d8
+        PG_PROF("mapgen: add_ruins");
         std::vector<int> lst(tiles.size());
         std::iota(lst.begin(), lst.end(), 0);
         std::vector<XY> cs = corners();
@@ -940,6 +978,7 @@ private:
     }
 
     void add_starfish(float amount) {   // AddStarfish 0x027cd7bc
+        PG_PROF("mapgen: add_starfish");
         if (amount <= 0.0) return;
         int n = static_cast<int>(tiles.size()), placed = 0;
         for (int it = 0; it < n; ++it) {
@@ -958,8 +997,8 @@ private:
     }
 
     // ---- island generator (Continents / Pangea) ------------------------------------------------------
-    std::vector<int> area_orth(int cx, int cy) const {   // GetArea(map, c, 1, allowDiagonal=false): x outer
-        std::vector<int> out;
+    Area area_orth(int cx, int cy) const {   // GetArea(map, c, 1, allowDiagonal=false): x outer
+        Area out;
         const int dx[4] = {-1, 0, 0, 1};
         const int dy[4] = {0, -1, 1, 0};
         for (int k = 0; k < 4; ++k) {
@@ -971,17 +1010,20 @@ private:
 
     struct IslandCtx {
         const std::vector<float>* noise = nullptr;
-        std::unordered_set<int> broken;
+        std::vector<uint8_t> broken;   // per tile index: a set (only membership is asked)
         int panic = 1000;
         int completed = 0;
     };
+    std::vector<XY> expand_list_, city_list_;   // reused shuffled copies of a continent's tiles
 
     void expand_continent(int ci, IslandCtx& ctx) {   // <AddContinents>g__expandContinent 0x027d1e38
-        std::vector<XY> lst = pool_[ci].tiles;
+        PG_PROF("mapgen: expand_continent");
+        std::vector<XY>& lst = expand_list_;
+        lst.assign(pool_[ci].tiles.begin(), pool_[ci].tiles.end());
         shuffle(lst);
         for (XY xy : lst) {
-            if (ctx.broken.count(xy.x + xy.y * W)) continue;
-            std::vector<int> nb = area_orth(xy.x, xy.y);
+            if (ctx.broken[xy.x + xy.y * W]) continue;
+            Area nb = area_orth(xy.x, xy.y);
             shuffle(nb);
             int best = -1;
             float bs = F(0.0);
@@ -1022,12 +1064,13 @@ private:
                 pool_[ci].tiles.push_back(XY(b.x, b.y));
                 return;
             }
-            ctx.broken.insert(xy.x + xy.y * W);
+            ctx.broken[xy.x + xy.y * W] = 1;
         }
         ctx.panic -= 1;
     }
 
     void add_continents(const std::vector<int>& seeds, const std::vector<float>& noise, int populated) {   // 0x027ceb58
+        PG_PROF("mapgen: add_continents");
         int n = static_cast<int>(seeds.size()), P = static_cast<int>(players_.size());
         int N = static_cast<int>(tiles.size());
         continents_.clear();
@@ -1061,6 +1104,7 @@ private:
         float base = rest / F(n);
         IslandCtx ctx;
         ctx.noise = &noise;
+        ctx.broken.assign(tiles.size(), 0);
         ctx.completed = n;
         for (size_t q = 0; q < continents_.size(); ++q) {
             int ci = continents_[q];
@@ -1101,7 +1145,8 @@ private:
 
     bool add_city_to_continent(int ci) {   // AddCityToContinent 0x027d03e4
         if (pool_[ci].tiles.size() < 2) return false;
-        std::vector<XY> lst = pool_[ci].tiles;
+        std::vector<XY>& lst = city_list_;
+        lst.assign(pool_[ci].tiles.begin(), pool_[ci].tiles.end());
         shuffle(lst);
         for (XY xy : lst) {
             GenTile& t = at(xy);
@@ -1121,6 +1166,7 @@ private:
     }
 
     void add_cities_to_continents() {   // AddCitiesToContintents 0x027cf15c
+        PG_PROF("mapgen: add_cities_to_continents");
         int n = static_cast<int>(continents_.size());
         int fails = 0, i = 0;
         while (fails < n) {
@@ -1212,6 +1258,7 @@ private:
     }
 
     bool try_add_capitals_to_continents(int populated) {   // TryAddCapitalsToContintents 0x027cf1e8
+        PG_PROF("mapgen: try_add_capitals_to_continents");
         std::vector<int> capitals;
         int j = 0;
         for (auto& p : players_) {
@@ -1236,6 +1283,7 @@ private:
     }
 
     bool try_add_capitals_tight() {   // TryAddCapitalsToContentsTight 0x027cf77c
+        PG_PROF("mapgen: try_add_capitals_tight");
         std::vector<int> capitals;
         int k = 0;
         for (auto& p : players_) {
@@ -1258,6 +1306,7 @@ private:
     }
 
     bool try_islands() {   // TryGenerateMapFromIslands 0x027c9d3c
+        PG_PROF("mapgen: try_islands");
         int N = static_cast<int>(tiles.size()), P = static_cast<int>(players_.size());
         std::vector<float> noise = make_noise({}, s.wetness);
         smooth(noise, {}, s.smoothIterations, s.surroundingSpaceValue);
@@ -1326,6 +1375,7 @@ private:
 
     // ---- pipeline ----------------------------------------------------------------------------------
     MapGenResult generate_noise() {
+        PG_PROF("mapgen: generate_noise");
         int P = static_cast<int>(players_.size());
         std::vector<int> land;
         std::vector<int> caps = capital_positions(P);
@@ -1351,6 +1401,7 @@ private:
     }
 
     MapGenResult finish() {   // GenerateInternal after the generator branch (spec 12 §2 steps 3-13)
+        PG_PROF("mapgen: finish");
         add_terrain();
         make_ocean(s.shallowPercentOfWater == 0.0);
         for (XY c : corners()) {   // AddLightHouseImprovements (ShouldUseLighthouseTasks == true)
@@ -1380,7 +1431,7 @@ private:
             }
         }
         add_ruins(cdiv_i(static_cast<int>(tiles.size()), 40));
-        float sf = F(s.richness) * F(static_cast<double>(tiles.size()));
+        float sf = F(static_cast<double>(tiles.size())) * F(s.wetness);   // tiles * wetness / 25
         add_starfish(sf / F(25.0));
         for (const GPlayer& p : players_) {   // PrepareAlienClimates
             const TribeData& tr = DATA.tribes[p.tribe];
@@ -1392,8 +1443,8 @@ private:
         MapGenResult r;
         r.width = W;
         r.height = H;
-        r.tiles = tiles;
         for (const GPlayer& p : players_) r.start_tiles.push_back(p.start_tile);
+        r.tiles = std::move(tiles);   // the generator is done with them
         return r;
     }
 };
@@ -1414,6 +1465,7 @@ MapType map_type_for_preset(int preset) {   // setup.py: MapPreset(x).name, None
 }  // namespace
 
 MapGenResult generate_map(int seed, int width, const std::vector<MapGenPlayer>& players, int preset) {
+    PG_PROF("mapgen: generate_map");
     MapGen gen(static_cast<int32_t>(seed), width, players, map_type_for_preset(preset));
     return gen.generate();
 }

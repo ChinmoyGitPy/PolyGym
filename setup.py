@@ -19,16 +19,19 @@ if os.environ.get("POLYGYM_NO_CPP", "") != "1":
         Pybind11Extension = None
     if Pybind11Extension is not None:
         if sys.platform == "win32":
-            flags = ["/O2", "/fp:precise", "/W3"]
+            flags, link_flags = ["/O2", "/fp:precise", "/W3"], []
         else:
-            # Bit-exact float32/float64 maths: no FMA contraction, no fast-math.
-            flags = ["-O3", "-ffp-contract=off", "-fno-fast-math", "-fvisibility=hidden"]
+            # Bit-exact float32/float64 maths: no FMA contraction, no fast-math. -pthread: VecEngine's thread pool
+            # (std::thread needs libpthread on glibc before 2.34, as in manylinux images).
+            flags = ["-O3", "-ffp-contract=off", "-fno-fast-math", "-fvisibility=hidden", "-pthread"]
+            link_flags = ["-pthread"]
         ext = Pybind11Extension(
             "polygym._core",
             sorted(glob.glob(os.path.join("cpp", "src", "*.cpp"))),
             include_dirs=[os.path.join("cpp", "src")],
             cxx_std=17,
             extra_compile_args=flags,
+            extra_link_args=link_flags,
         )
         # A failed compile leaves a working pure-Python install, except when building release wheels
         # (POLYGYM_REQUIRE_CPP=1), where it must fail loudly.

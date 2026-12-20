@@ -212,10 +212,11 @@ inline int64_t floordiv(int64_t a, int64_t b) {
     return q;
 }
 
-// GameLogicData.GetTechPrice: float (tier+4) + (cities-1)*tier, x0.6666667f with Literacy, CeilToInt.
+// GameLogicData.GetTechPrice: float (tier+4) + (cities-1)*tier, x0.66666f (bits 0x3f2aaa3b, the reference engine
+// menu.rs) with Literacy, CeilToInt.
 inline int tech_price_formula(int tier, int cities, bool literacy) {
     float p = float(tier + 4) + float((cities - 1) * tier);
-    if (literacy) p = p * static_cast<float>(0.6666667);
+    if (literacy) p = p * static_cast<float>(0.66666);
     return static_cast<int>(std::ceil(double(p)));
 }
 

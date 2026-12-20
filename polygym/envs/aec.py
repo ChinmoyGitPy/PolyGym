@@ -40,6 +40,9 @@ class PolytopiaAECEnv(AECEnv):
         self.possible_agents = [f"player_{pid}" for pid in self.engine.agent_ids()]
         if not self.possible_agents:
             raise ValueError("at least one seat must be an agent")
+        # agent name <-> player id, worked out once (they are looked up several times every step)
+        self._pid_of = {f"player_{pid}": pid for pid in self.engine.player_ids}
+        self._agent_of = {pid: name for name, pid in self._pid_of.items()}
         inner = observation_space(self.engine)
         self._obs_space = spaces.Dict({"observation": inner,
                                        "action_mask": spaces.Box(0, 1, shape=(self.engine.num_actions,), dtype=np.int8)})
@@ -56,14 +59,15 @@ class PolytopiaAECEnv(AECEnv):
         return int(agent.split("_")[1])
 
     def _agent(self, pid):
-        return f"player_{pid}"
+        name = self._agent_of.get(pid)
+        return name if name is not None else f"player_{pid}"
 
     def observe(self, agent):
-        pid = self._pid(agent)
+        pid = self._pid_of.get(agent) or self._pid(agent)
         e = self.engine
         mask = np.zeros(e.num_actions, dtype=np.int8)
         if not e.is_terminal() and not e.is_truncated() and e.current_player() == pid:
-            mask[e.action_mask()] = 1
+            mask[e.get_legal_actions()] = 1                 # the legal ids: no pass over the whole bool mask
         return {"observation": e.observe(pid), "action_mask": mask}
 
     def reset(self, seed=None, options=None):
@@ -76,7 +80,7 @@ class PolytopiaAECEnv(AECEnv):
         self.terminations = {a: False for a in self.agents}
         self.truncations = {a: False for a in self.agents}
         self.infos = {a: {} for a in self.agents}
-        self._scores = {a: self.engine.score(self._pid(a)) for a in self.agents}
+        self._scores = {a: self.engine.score(self._pid_of[a]) for a in self.agents}
         self._settle()
         if self.agents and not self._deads_pending():
             self.agent_selection = self._agent(self.engine.current_player())
@@ -86,20 +90,20 @@ class PolytopiaAECEnv(AECEnv):
 
     def _settle(self):
         """Rewards, deaths, game end and truncation after the engine moved."""
-        e = self.engine
+        e, pid_of = self.engine, self._pid_of
         for a in self.agents:
-            s = e.score(self._pid(a))
+            s = e.score(pid_of[a])
             self.rewards[a] = (s - self._scores[a]) / 1000.0
             self._scores[a] = s
         for a in self.agents:
-            if not self.terminations[a] and not e.is_alive(self._pid(a)):
+            if not self.terminations[a] and not e.is_alive(pid_of[a]):
                 self.terminations[a] = True
                 self.rewards[a] -= 1.0
         if e.is_terminal():
             for a in self.agents:
                 if not self.terminations[a]:
                     self.terminations[a] = True
-                    self.rewards[a] += 1.0 if e.winner() == self._pid(a) else -1.0
+                    self.rewards[a] += 1.0 if e.winner() == pid_of[a] else -1.0
         elif e.is_truncated():
             for a in self.agents:
                 self.truncations[a] = True

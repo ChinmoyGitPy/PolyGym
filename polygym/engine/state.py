@@ -27,13 +27,33 @@ def chebyshev(a: Coords, b: Coords) -> int:
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
 
-def direction_between(a: Coords, b: Coords):
-    dx = (b[0] > a[0]) - (b[0] < a[0])
-    dy = (b[1] > a[1]) - (b[1] < a[1])
-    for d, off in DIRECTION_OFFSETS.items():
-        if off == (dx, dy):
-            return d
-    return GridDirection.NONE
+def _weighted_facing(dx: int, dy: int):
+    """The direction (of the eight, in GridDirection order) with the best dot product with (dx, dy), straight ones
+    weighted 1393 and diagonal ones 985; the first best wins, and SW when none scores above 0."""
+    best, score = 0, 0
+    for d in range(8):
+        x, y = DIRECTION_OFFSETS[GridDirection(d)]
+        candidate = (x * dx + y * dy) * (1393 if x * x + y * y == 1 else 985)
+        if score < candidate:
+            best, score = d, candidate
+    return GridDirection(best)
+
+
+def facing_direction(a: Coords, b: Coords):
+    """The reference engine's step.rs facing_direction: from `a` toward `b`, the exact vector when adjacent (NONE on the same
+    tile), else the weighted best of the eight directions."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    if max(abs(dx), abs(dy)) <= 1:
+        for d, off in DIRECTION_OFFSETS.items():
+            if off == (dx, dy):
+                return d
+        return GridDirection.NONE
+    return _weighted_facing(dx, dy)
+
+
+def facing_centre(width: int, height: int, c: Coords):
+    """The reference engine's units.rs facing: a new unit faces the map's centre (width // 2, height // 2)."""
+    return _weighted_facing(width // 2 - c[0], height // 2 - c[1])
 
 
 @dataclass
@@ -69,7 +89,7 @@ class GameSettings:
     game_type: GameType = GameType.SinglePlayer
     map_preset: MapPreset = MapPreset.Lakes
     map_width: int = 11
-    difficulty: BotDifficulty = BotDifficulty.Normal
+    difficulty: BotDifficulty = BotDifficulty.Easy    # the game's default; Nature plays with its handicap (0)
     rules: GameRules = None
 
     def __post_init__(self):
@@ -276,6 +296,11 @@ class TileData:
     def remove_effect(self, e):
         while e in self.effects:
             self.effects.remove(e)
+
+    def is_wet(self) -> bool:
+        """The reference engine's aquarion.rs wetland, what movement, embarking and the menus use: Flooded or Algae, a
+        forest included (only a build's wetland requirement leaves forests out: `is_wetland`)."""
+        return self.has_effect(TileEffect.Flooded) or self.has_effect(TileEffect.Algae)
 
     def is_wetland(self) -> bool:                  # spec 05 §2.1: Flooded or Algae, and not Forest
         return (self.has_effect(TileEffect.Flooded) or self.has_effect(TileEffect.Algae)) and \

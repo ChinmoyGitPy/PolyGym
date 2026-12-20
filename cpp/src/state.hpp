@@ -47,13 +47,36 @@ inline int chebyshev(XY a, XY b) {
     return dx > dy ? dx : dy;
 }
 
-inline int direction_between(XY a, XY b) {
-    int dx = (b.x > a.x) - (b.x < a.x);
-    int dy = (b.y > a.y) - (b.y < a.y);
-    for (int d = 0; d < 8; ++d)
-        if (DIR_DX[d] == dx && DIR_DY[d] == dy) return d;
-    return GridDirection::NONE;
+// The direction (of the eight, in GridDirection order) with the best dot product with (dx, dy), straight ones weighted
+// 1393 and diagonal ones 985; the first best wins, and SW when none scores above 0.
+inline int weighted_facing(int dx, int dy) {
+    int best = 0, score = 0;
+    for (int d = 0; d < 8; ++d) {
+        const int x = DIR_DX[d], y = DIR_DY[d];
+        const int candidate = (x * dx + y * dy) * (x * x + y * y == 1 ? 1393 : 985);
+        if (score < candidate) {
+            best = d;
+            score = candidate;
+        }
+    }
+    return best;
 }
+
+// the reference engine's step.rs facing_direction: from a toward b, the exact vector when adjacent (NONE on the same tile),
+// else the weighted best of the eight directions.
+inline int facing_direction(XY a, XY b) {
+    const int dx = b.x - a.x, dy = b.y - a.y;
+    const int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    if ((adx > ady ? adx : ady) <= 1) {
+        for (int d = 0; d < 8; ++d)
+            if (DIR_DX[d] == dx && DIR_DY[d] == dy) return d;
+        return GridDirection::NONE;
+    }
+    return weighted_facing(dx, dy);
+}
+
+// the reference engine's units.rs facing: a new unit faces the map's centre (width / 2, height / 2).
+inline int facing_centre(int width, int height, XY c) { return weighted_facing(width / 2 - c.x, height / 2 - c.y); }
 
 // A list of tile indices with inline storage (area scans of radius <= 8 never allocate).
 struct TileList {
@@ -103,7 +126,7 @@ struct GameSettings {
     int game_type = GameType::SinglePlayer;
     int map_preset = MapPreset::Lakes;
     int map_width = 11;
-    int difficulty = BotDifficulty::Normal;
+    int difficulty = BotDifficulty::Easy;   // the game's default; Nature plays with its handicap (0)
     GameRules rules;
 
     int handicap() const;   // GameSettings.HandicapFromDifficulty
@@ -261,6 +284,13 @@ struct Tile {
     bool is_wetland() const {
         return (has_effect(TileEffect::Flooded) || has_effect(TileEffect::Algae)) && terrain != Terrain::Forest;
     }
+    // the reference engine's aquarion.rs wetland, what movement, embarking and the menus use: Flooded or Algae, a forest
+    // included (only a build's wetland requirement leaves forests out: is_wetland).
+    bool is_wet() const { return has_effect(TileEffect::Flooded) || has_effect(TileEffect::Algae); }
+    bool is_dry_land_terrain() const {
+        return terrain == Terrain::Field || terrain == Terrain::Mountain || terrain == Terrain::Forest ||
+               terrain == Terrain::Ice;
+    }
     bool has_improvement(int t) const { return has_imp && imp.type == t; }
     bool is_city() const { return has_imp && imp.type == ImprovementType::City; }
     bool get_explored(int pid) const {
@@ -416,7 +446,7 @@ enum class AK : uint8_t {
     Convert, DisbandUnit, Reveal, Hide, Build, BuildRoad, DestroyResource, CreateResource, DestroyImprovement,
     Research, ExamineRuins, ScoutMove, StartTurn, EndTurn, WipePlayer, PoisonUnit, FloodTile, FreezeTile,
     FreezeUnit, FreezeArea, BreakIce, BreakIceArea, ExplodeUnit, Boost, BoostOthers, Decompose, ClearTileEffect,
-    Eat,
+    Eat, ChangeClimate, Infiltrate, InfiltrationReward,
 };
 
 struct Action {

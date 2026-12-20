@@ -119,7 +119,7 @@ def diplomacy_commands(state, player, opponent_id, include_unavailable=False):
         _add(out, state, C.PeaceTreatyCommand(player.id, opponent_id, cap), include_unavailable)
     if R.owns_their_capital(state, o) and DATA.has_player_ability(player, PlayerAbility.Embassy):
         _add(out, state, C.EstablishEmbassyCommand(player.id, opponent_id, cap), include_unavailable)
-        _add(out, state, C.DestroyEmbassyCommand(player.id, opponent_id, cap), include_unavailable)
+        # no Destroy Embassy command: embassies fall to attacks (the reference engine offers none)
     return out
 
 
@@ -147,9 +147,7 @@ def legal_commands(state) -> List[C.Command]:
     for tile in state.map.tiles:
         u = tile.unit
         if u is not None and u.owner == pid:
-            out.extend(unit_actions(state, p, tile))
-            if u.has(UnitAbility.Hide):
-                _add(out, state, C.HideCommand(pid, tile.coordinates))
+            out.extend(unit_actions(state, p, tile))       # no Hide command: a Cloak hides as it moves
             if u.can_move():
                 for dest in R.move_options(state, u):
                     _add(out, state, C.MoveCommand(pid, u.id, tile.coordinates, dest))

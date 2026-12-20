@@ -49,10 +49,16 @@ namespace C {
 const CommandTrigger* pending_trigger(const GameState& st, int pid);
 int pending_trigger_index(const GameState& st, int pid);
 
-bool is_valid(GameState& st, const Command& cmd, std::string* err = nullptr);
-void execute(GameState& st, const Command& cmd);
+// The checks every player command starts with: the match is on, it is the player's turn, no choice is pending.
+bool passes_basic_validation(const GameState& st, int pid, std::string* err = nullptr);
+// `move_path`: for a valid Move, receives the path its check found (execute can take it, as long as nothing has
+// changed in between, instead of searching again)
+bool is_valid(GameState& st, const Command& cmd, std::string* err = nullptr, std::vector<XY>* move_path = nullptr);
+void execute(GameState& st, const Command& cmd, const std::vector<XY>* move_path = nullptr);
 
 int ruins_reward(GameState& st, int pid, const Tile& tile);
+// Whether a ruin's reward may be given (the reference engine's ruins.rs select_reward).
+bool ruins_reward_valid(GameState& st, const Player& player, const Tile& tile, int r);
 bool valid_lost_city_location(const GameState& st, const Tile& tile);
 
 }  // namespace C

@@ -159,8 +159,9 @@ def train(args):
 
 # ---- evaluation -------------------------------------------------------------------------------------
 class ExpertPolicy:
-    """The built-in bot's decisions for any seat, played as action ids: without the bot seats' extra stars
-    (handicap 0) and without noise. Commands outside the action space (StayCommand: a unit holds still) are
+    """The built-in bot's decisions for any seat, played as action ids: with the seat's own handicap (an agent seat
+    has the player default, 1; the v0.3.0 baselines in baselines.md were run when it was 0) and without noise.
+    Commands outside the action space (StayCommand: a unit holds still) are
     applied directly. This is the demonstrator for behaviour cloning ("expert" in the tables)."""
     name = "expert"
 

@@ -3,8 +3,10 @@
 #include "profile.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <stdexcept>
 
+#include "dotnet_sort.hpp"
 #include "scout.hpp"
 
 namespace pg {
@@ -72,10 +74,15 @@ Action train(int pid, int utype, XY coords, int cost) {
     a.f0 = false;
     return a;
 }
-Action train_home(int pid, int utype, XY coords, int cost, XY home) {
+Action infiltrate(int pid, XY origin, XY target) {
+    Action a = at(AK::Infiltrate, pid, origin);
+    a.b = target;
+    return a;
+}
+Action train_facing(int pid, int utype, XY coords, int cost, XY facing_target) {
     Action a = train(pid, utype, coords, cost);
     a.f0 = true;
-    a.b = home;
+    a.b = facing_target;
     return a;
 }
 Action move(int pid, int unit_id, const std::vector<XY>& path, int reason) {
@@ -154,9 +161,17 @@ void push_sub(GameState& st, std::vector<Action>& actions) {
 // =================================================================================================
 // Bookkeeping
 // =================================================================================================
+// the reference engine's step.rs add_score: the score (never below 0 here; the engine's u32 would wrap), and when it reaches
+// the score limit while the match is on and the match is decided, GameOver for the scorer after it.
 void add_score(GameState& st, int pid, int amount) {
     Player* p = st.player(pid);
-    if (p != nullptr) p->score = std::max(0, p->score + amount);
+    if (p == nullptr) return;
+    p->score = std::max(0, p->score + amount);
+    const int limit = st.settings.rules.score_limit;
+    if (limit > 0 && p->score >= limit && st.state == GameStateState::Started) {
+        int w;
+        if (R::try_get_winner(st, &w)) push(st, game_over(pid, w));
+    }
 }
 
 void push_game_over_if_won(GameState& st, int pid) {
@@ -167,12 +182,14 @@ void push_game_over_if_won(GameState& st, int pid) {
 // =================================================================================================
 // Tasks (spec 06 §3)
 // =================================================================================================
-void enable_task(GameState&, Player* player, int ttype) {
+// the reference engine's step.rs EnableTask: a new task is started and evaluated at once.
+void enable_task(GameState& st, Player* player, int ttype) {
     if (player == nullptr || player->get_task(ttype) != nullptr) return;
     Task t;
     t.type = ttype;
     t.started = true;
     player->tasks[player->n_tasks++] = t;
+    check_task(st, player, ttype);
 }
 
 static bool task_completed_now(GameState& st, Player& player, Task& task) {
@@ -200,6 +217,7 @@ static bool task_completed_now(GameState& st, Player& player, Task& task) {
             for (const auto& tl : st.tiles)
                 if (!tl.get_explored(player.id)) return false;
             return true;
+        case TaskType::Convert: return task.counter >= 3;   // the reference engine's step.rs: three conversions
         case TaskType::ExploreLighthouses: {
             int W = st.width, H = st.height;
             XY corners[4] = {XY(0, 0), XY(0, H - 1), XY(W - 1, 0), XY(W - 1, H - 1)};
@@ -254,9 +272,18 @@ void explore_tile(GameState& st, int pid, Tile& tile, bool use_actions) {
     }
 }
 
+// ActionUtils.ExploreFromTile: Mountain observers see radius 2. With actions it is the reference engine's explore.rs
+// explore_from: an Explore action for each unexplored tile of the sorted area, queued from its far end (the nearest runs
+// first), so a tile is explored and scored only when its action runs.
 void explore_from_tile(GameState& st, int pid, const Tile& tile, int sight, bool use_actions) {
     if (tile.terrain == Terrain::Mountain) sight = 2;
-    for (int ti : st.area_sorted(tile.xy(), sight, true, true)) explore_tile(st, pid, st.tiles[ti], use_actions);
+    const auto area = st.area_sorted(tile.xy(), sight, true, true);
+    if (!use_actions) {
+        for (int ti : area) explore_tile(st, pid, st.tiles[ti], false);
+        return;
+    }
+    for (auto it = area.rbegin(); it != area.rend(); ++it)
+        if (!st.tiles[*it].get_explored(pid)) push(st, at(AK::Explore, pid, st.tiles[*it].xy()));
 }
 
 // =================================================================================================
@@ -288,7 +315,7 @@ static int update_improvement_level(GameState& st, int pid, Tile& tile) {
 static void check_surrounding_area(GameState& st, int pid, const Tile& tile) {
     for (int ti : st.area(tile.xy(), 1, true, true)) {
         Tile& t = st.tiles[ti];
-        if (t.has_imp && !t.imp.data().growth_rewards.empty()) update_improvement_level(st, pid, t);
+        if (t.has_imp && !t.imp.data().adjacency_improvements.empty()) update_improvement_level(st, pid, t);
     }
 }
 
@@ -305,6 +332,51 @@ static std::vector<int> city_area_sorted(GameState& st, const Tile& city) {
     return out;
 }
 
+// the reference engine's polaris.rs spreading: the climate is a tribe with the Spread ability (Polaris).
+static bool spreading_climate(int climate) {
+    return climate >= 0 && climate < TribeType::kCount && DATA.tribes[climate].has(TribeAbility::Spread);
+}
+
+// the reference engine's polaris.rs restore_climate: on a tile carrying a spreading tribe's climate, the player's own climate
+// comes back on land (not ice) for a player who does not spread, or on land of another skin for one who does.
+static bool restore_climate(Player& player, const Tile& tile, Action* out) {
+    if (!spreading_climate(tile.climate)) return false;
+    if (player.climate == 0) player.climate = player.tribe;
+    const int mine = player.climate;
+    const bool land = tile.terrain == Terrain::Field || tile.terrain == Terrain::Mountain ||
+                      tile.terrain == Terrain::Forest || tile.terrain == Terrain::Ice;
+    if (!spreading_climate(mine)) {
+        if (!land || tile.terrain == Terrain::Ice) return false;
+    } else if (!land || tile.skin == player.skin) {
+        return false;
+    }
+    *out = at_i0(AK::ChangeClimate, player.id, tile.xy(), mine);
+    return true;
+}
+
+// the reference engine's polaris.rs claim_area, over a taken city area from its far end: Polaris freezes each tile, a
+// non-spreading player restores its climate on spread-climate tiles; then each tile re-levels the adjacency
+// improvements around it.
+static void claim_area(GameState& st, int pid, const std::vector<int>& tiles) {
+    Player* player = st.player(pid);
+    const bool spreads = DATA.tribes[player->tribe].has(TribeAbility::Spread);
+    for (int ti : tiles) {
+        Tile& t = st.tiles[ti];
+        if (spreads) {
+            if (player->tribe == TribeType::Polaris)
+                push(st, at(AK::FreezeTile, pid, t.xy()));
+            else
+                push(st, at_i0(AK::ChangeClimate, pid, t.xy(), player->climate != 0 ? player->climate : player->tribe));
+        } else {
+            Action a;
+            if (restore_climate(*player, t, &a)) push(st, std::move(a));
+        }
+        check_surrounding_area(st, pid, t);
+    }
+}
+
+// With actions (a city's border growth) as the reference engine's reward.rs expand_city: a claimed tile's improvement is
+// scored as it was before the claim (an unowned one scores nothing), then the area is claimed from its far end.
 void rule_area(GameState& st, int pid, Tile& city, bool use_actions) {
     Player* player = st.player(pid);
     XY cc = city.xy();
@@ -312,6 +384,8 @@ void rule_area(GameState& st, int pid, Tile& city, bool use_actions) {
         Tile& t = st.tiles[ti];
         if (t.ruling_city.null() || t.ruling_city == cc) {
             int prev = t.owner;
+            const bool has_before = use_actions && t.has_imp;
+            const int before = has_before ? R::improvement_score(st, t) : 0;
             t.owner = pid;
             t.ruling_city = cc;
             if (t.is_city()) {
@@ -324,7 +398,7 @@ void rule_area(GameState& st, int pid, Tile& city, bool use_actions) {
                 }
             }
             if (prev != pid) {
-                int s = R::TILE_VALUE + (t.has_imp ? R::improvement_score(st, t) : 0);
+                int s = R::TILE_VALUE + (has_before ? before : (t.has_imp ? R::improvement_score(st, t) : 0));
                 if (use_actions) {
                     push(st, increase_score(pid, s));
                     if (prev != 0 && prev != NATURE_PLAYER_ID && st.player(prev) != nullptr)
@@ -334,11 +408,19 @@ void rule_area(GameState& st, int pid, Tile& city, bool use_actions) {
                     if (prev != 0 && prev != NATURE_PLAYER_ID) add_score(st, prev, -s);
                 }
             }
-            explore_tile(st, pid, t, use_actions);
-        } else {
-            explore_tile(st, pid, t, use_actions);
+            if (!use_actions) explore_tile(st, pid, t, false);
+        } else if (!use_actions) {
+            explore_tile(st, pid, t, false);
         }
-        if (use_actions) check_surrounding_area(st, pid, t);
+    }
+    if (use_actions) {
+        std::vector<int> area = city_area_sorted(st, city);
+        std::reverse(area.begin(), area.end());
+        claim_area(st, pid, area);
+        // the reference engine's capture.rs / reward.rs expand_city: last, an Explore for each unexplored tile of the square
+        // (x outer, y inner), so they run first
+        for (int ti : st.area(city.xy(), city.imp.border_size, true, true))
+            if (!st.tiles[ti].get_explored(pid)) push(st, at(AK::Explore, pid, st.tiles[ti].xy()));
     }
 }
 
@@ -402,13 +484,9 @@ static void exec_capture_city(GameState& st, const Action& act) {
     int score = R::improvement_score(st, C);
     add_score(st, pid, score);
     if (old != 0) push(st, decrease_score(old, score));
-    bool spread = DATA.tribes[player->tribe].has(TribeAbility::Spread);
     std::vector<int> area2 = city_area_sorted(st, C);
-    for (auto it = area2.rbegin(); it != area2.rend(); ++it) {
-        Tile& t = st.tiles[*it];
-        if (spread && player->tribe == TribeType::Polaris) push(st, at(AK::FreezeTile, pid, t.xy()));
-        check_surrounding_area(st, pid, t);
-    }
+    std::reverse(area2.begin(), area2.end());
+    claim_area(st, pid, area2);
     for (int ti : st.area(cc, C.imp.border_size, true, true)) {
         const Tile& t = st.tiles[ti];
         if (!t.get_explored(pid)) push(st, at(AK::Explore, pid, t.xy()));
@@ -428,55 +506,112 @@ static void exec_capture_city(GameState& st, const Action& act) {
         C.drain();
 }
 
-static std::vector<XY> connected_cities(GameState& st, const Player& player) {
-    std::vector<XY> out;
+constexpr int CONNECTION_SEARCH_CAP = 10000;   // the game's cap on dequeues in its connected-cities search
+
+// MapDataExtensions.FindConnectedCities as the reference engine runs it (routes.rs `connected`, `visited_from`): from the
+// capital, a first-in-first-out queue that marks a tile visited when it is dequeued and, on every dequeue, queues each
+// open neighbour not yet visited, so a tile is queued once per neighbour dequeued before it was visited; it stops
+// after 10,000 dequeues, which on a dense road network ends it before it reaches everything. A connection opens from
+// a tile to a neighbour (in the order dx -1..1, dy -1..1) when the neighbour is unowned, the tile's own owner's, at
+// peace with it, or the tile is unowned; and both are connectable (a road, a city or a route improvement) or both
+// carry a route. Returns the tiles visited; `start_i` is the capital's index, or -1 when there is no search.
+// Reused buffers for the search (one set per thread: games on different threads do not share them).
+struct ConnectionScratch {
+    std::vector<int8_t> connectable;   // -1 unknown, else 0/1
+    std::vector<uint8_t> listed, waiting, n_open;
+    std::vector<int> open;             // tile i's open neighbours: open[8 * i .. 8 * i + n_open[i])
+    std::vector<int> queue;            // first in, first out from `head`
+};
+static thread_local ConnectionScratch g_connection_scratch;
+
+static std::vector<uint8_t> connected_tiles(GameState& st, const Player& player, int& start_i) {
+    const size_t n = st.tiles.size();
+    std::vector<uint8_t> visited(n, 0);
+    start_i = -1;
     const Tile* start = st.tile(player.start_tile);
-    if (start == nullptr || start->owner != player.id) return out;
-    auto connectable = [](const Tile& t) {
-        return t.has_road || (t.has_imp && (t.is_city() || t.imp.data().is_route_opener()));
+    if (start == nullptr || start->owner != player.id) return visited;
+    start_i = st.tile_index(start->xy());
+    ConnectionScratch& S = g_connection_scratch;
+    S.connectable.assign(n, -1);
+    S.listed.assign(n, 0);
+    S.waiting.assign(n, 0);
+    S.n_open.assign(n, 0);
+    if (S.open.size() < 8 * n) S.open.resize(8 * n);
+    auto is_connectable = [&](int i) {
+        if (S.connectable[i] < 0) {
+            const Tile& t = st.tiles[i];
+            S.connectable[i] = (t.has_road || (t.has_imp && (t.is_city() || t.imp.data().is_route_opener()))) ? 1 : 0;
+        }
+        return S.connectable[i] == 1;
     };
-    std::vector<uint8_t> visited(st.tiles.size(), 0);
-    std::vector<int> stack{st.tile_index(start->xy())};
-    int start_i = stack[0];
-    int pops = 0;
-    while (!stack.empty() && pops < 10000) {
-        int ui = stack.back();
-        stack.pop_back();
-        ++pops;
-        if (visited[ui]) continue;
-        visited[ui] = 1;
-        const Tile& u = st.tiles[ui];
-        if (u.is_city() && ui != start_i) out.push_back(u.xy());
-        const Player* uowner = st.player(u.owner);
-        for (int dx = -1; dx <= 1; ++dx) {
-            for (int dy = -1; dy <= 1; ++dy) {
-                if (dx == 0 && dy == 0) continue;
-                const Tile* v = st.tile(u.x + dx, u.y + dy);
-                if (v == nullptr) continue;
-                int vi = st.tile_index(v->xy());
-                if (visited[vi]) continue;
-                if (v->owner != 0 && v->owner != u.owner && !R::has_peace_with(uowner, v->owner)) continue;
-                if ((connectable(u) && connectable(*v)) || (u.has_route && v->has_route)) stack.push_back(vi);
+    auto open_neighbours = [&](int ui) {   // listed on first use (a tile's list depends only on the map)
+        if (!S.listed[ui]) {
+            S.listed[ui] = 1;
+            const Tile& u = st.tiles[ui];
+            const Player* owner = st.player(u.owner);
+            int* out = &S.open[8 * size_t(ui)];
+            int m = 0;
+            for (int dx = -1; dx <= 1; ++dx) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    if (dx == 0 && dy == 0) continue;
+                    const Tile* v = st.tile(u.x + dx, u.y + dy);
+                    if (v == nullptr) continue;
+                    const int to = v->owner;
+                    if (!(to == 0 || to == u.owner || owner == nullptr || R::has_peace_with(owner, to))) continue;
+                    const int vi = st.tile_index(v->xy());
+                    if ((is_connectable(ui) && is_connectable(vi)) || (u.has_route && v->has_route)) out[m++] = vi;
+                }
+            }
+            S.n_open[ui] = static_cast<uint8_t>(m);
+        }
+    };
+    std::vector<uint8_t>& waiting = S.waiting;
+    std::vector<int>& queue = S.queue;
+    queue.clear();
+    queue.push_back(start_i);
+    size_t head = 0;
+    waiting[start_i] = 1;
+    int unvisited_waiting = 1;
+    for (int k = 0; k < CONNECTION_SEARCH_CAP && head < queue.size(); ++k) {
+        const int ui = queue[head++];
+        if (!visited[ui]) {
+            visited[ui] = 1;
+            --unvisited_waiting;
+        }
+        open_neighbours(ui);
+        const int* nb = &S.open[8 * size_t(ui)];
+        for (int j = 0, m = S.n_open[ui]; j < m; ++j) {
+            const int vi = nb[j];
+            if (visited[vi]) continue;
+            queue.push_back(vi);
+            if (!waiting[vi]) {
+                waiting[vi] = 1;
+                ++unvisited_waiting;
             }
         }
+        if (unvisited_waiting == 0) break;   // every neighbour of a visited tile is visited: nothing more to visit
     }
-    return out;
+    return visited;
 }
 
 static void exec_update_city_connections(GameState& st, const Action& act) {
     for (int pid : act.ids) {
         Player* p = st.player(pid);
         if (p == nullptr || pid == NATURE_PLAYER_ID) continue;
-        std::vector<XY> conn = connected_cities(st, *p);
-        for (auto& t : st.tiles) {
-            if (!t.is_city() || t.owner != pid || t.xy() == p->start_tile) continue;
-            int rec = t.imp.connected_to_capital_of;
-            if (std::find(conn.begin(), conn.end(), t.xy()) != conn.end()) {
+        int start_i = -1;
+        const std::vector<uint8_t> visited = connected_tiles(st, *p, start_i);
+        for (size_t i = 0; i < st.tiles.size(); ++i) {
+            const Tile& t = st.tiles[i];
+            if (!t.is_city() || t.owner != pid) continue;
+            const int rec = t.imp.connected_to_capital_of;
+            // the capital is never one of its own connected cities: a connection it keeps is dropped
+            const bool reached = start_i >= 0 && static_cast<int>(i) != start_i && visited[i];
+            if (reached) {
                 if (rec == 0)
                     push(st, at(AK::ConnectCity, pid, t.xy()));
                 else if (rec != pid)
                     push(st, at(AK::ChangeCityConnection, pid, t.xy()));
-            } else {
+            } else if (rec != 0) {
                 push(st, at(AK::DisconnectCity, pid, t.xy()));
             }
         }
@@ -534,6 +669,23 @@ static void exec_update_routes(GameState& st) {
 // =================================================================================================
 // Units: train, move, attack, kill, heal (spec 03, spec 04 §4, spec 05 §5)
 // =================================================================================================
+// the reference engine's units.rs make_exhausted (capture, ruins, a cleared tile effect): the unit is spent and loses
+// DoubleReady and Boosted, and every unit following it in a chain is spent too.
+void make_exhausted(GameState& st, Unit& unit) {
+    unit.make_exhausted();
+    unit.remove_effect(UnitEffect::DoubleReady);
+    unit.remove_effect(UnitEffect::Boosted);
+    std::vector<int32_t> seen;
+    int32_t f = unit.follower;
+    while (f) {
+        Unit* nxt = st.find_unit(f);
+        if (nxt == nullptr || nxt == &unit || std::find(seen.begin(), seen.end(), nxt->id) != seen.end()) break;
+        seen.push_back(nxt->id);
+        nxt->make_exhausted();
+        f = nxt->follower;
+    }
+}
+
 int new_unit(GameState& st, int pid, int utype, XY coords, XY home) {
     const UnitData& data = DATA.units[utype];
     Unit u;
@@ -547,6 +699,7 @@ int new_unit(GameState& st, int pid, int utype, XY coords, XY home) {
     u.moved = true;
     u.attacked = true;
     u.previous_turn_end_coordinates = coords;
+    u.direction = static_cast<int8_t>(facing_centre(st.width, st.height, coords));   // units.rs create_unit
     return st.add_unit(u);
 }
 
@@ -561,20 +714,34 @@ int train_unit(GameState& st, int pid, int utype, Tile& tile, XY home) {
     return ui;
 }
 
+// the reference engine's units.rs train: the cost is paid (never below 0). On an occupied tile train_on_occupied queues a free
+// Train of the tribe's unit after pushing (or killing) the occupant. Otherwise the unit is made (facing the map's
+// centre, or the facing target), a Tentacles unit strikes its neighbours, it explores, the area around it re-levels,
+// and its score comes first (queued last).
 static void exec_train(GameState& st, const Action& act) {
     Player* p = st.player(act.pid);
-    Tile& tile = st.at(act.a);
-    if (tile.unit >= 0) return;
-    p->currency -= act.i1;
-    XY home = act.f0 ? act.b : (tile.ruling_city.null() ? act.a : tile.ruling_city);
-    int ui = train_unit(st, act.pid, act.i0, tile, home);
-    Unit& unit = st.units[ui];
-    unit.direction = static_cast<int8_t>(direction_between(act.a, XY(st.width / 2, st.height / 2)));
-    push(st, increase_score(act.pid, R::unit_score(st, unit)));
-    if (unit.has(UnitAbility::Stomp)) area_damage(st, ui);
-    if (st.units[ui].has(UnitAbility::Tentacles)) update_tentacles(st);
+    Tile* tp = st.tile(act.a);
+    if (p == nullptr || tp == nullptr) return;
+    Tile& tile = *tp;
+    p->currency = std::max<int>(0, p->currency - act.i1);
+    if (tile.unit >= 0) {
+        train_on_occupied_space(st, act.pid, act.a, DATA.unit_override(act.i0, p->tribe));
+        return;
+    }
+    // units.rs create_unit: a unit made in a city belongs to it, unless independent; one made anywhere else has no
+    // home city
+    const bool independent = DATA.units[act.i0].has(UnitAbility::Independent);
+    const XY home = tile.is_city() && !independent ? act.a : NULL_XY;
+    const int ui = train_unit(st, act.pid, act.i0, tile, home);
+    if (act.f0) st.units[ui].direction = static_cast<int8_t>(facing_direction(act.a, act.b));
+    const int amount = R::unit_score(st, st.units[ui]);
+    if (st.units[ui].has(UnitAbility::Tentacles)) {
+        area_damage(st, ui);
+        update_tentacles(st);
+    }
     explore_from_tile(st, act.pid, tile, st.units[ui].data().sight_range(), true);
     check_surrounding_area(st, act.pid, tile);
+    push(st, increase_score(act.pid, amount));
 }
 
 static void try_push_unit(GameState& st, int pid, Tile& tile) {
@@ -606,10 +773,20 @@ static void try_push_unit(GameState& st, int pid, Tile& tile) {
     push(st, at(AK::KillUnit, pid, tile.xy()));
 }
 
+// ActionUtils.TrainUnitOnOccupiedSpace (the reference engine's units.rs train_on_occupied): the Train first pushed, then
+// push/kill the occupant (LIFO: the push runs first); an Invisible occupant of a player not at peace is revealed
+// before that.
 void train_on_occupied_space(GameState& st, int pid, XY coords, int utype) {
     Tile& tile = st.at(coords);
     push(st, train(pid, utype, coords, 0));
-    if (tile.unit >= 0) try_push_unit(st, pid, tile);
+    if (tile.unit >= 0) {
+        const int occ_i = tile.unit;
+        try_push_unit(st, pid, tile);
+        const Unit& occ = st.units[occ_i];
+        if (occ.has_effect(UnitEffect::Invisible) && occ.owner != pid &&
+            !(occ.owner != 0 && R::has_peace_with(st.player(pid), occ.owner)))
+            push(st, at(AK::Reveal, pid, coords));
+    }
 }
 
 void update_tentacles(GameState& st) {
@@ -653,20 +830,27 @@ static void check_bubble_step(GameState& st, Unit& unit, const Tile& tile) {
     if (owner != nullptr && R::has_player_ability(*owner, PlayerAbility::Bubble) && unit.has(UnitAbility::Amphibious) &&
         tile.has_effect(TileEffect::Flooded))
         unit.add_effect(UnitEffect::Bubble);
-    else if (tile.is_land() && !tile.is_wetland() && unit.has(UnitAbility::Amphibious))
-        unit.remove_effect(UnitEffect::Bubble);
+    else if (tile.is_dry_land_terrain() && !tile.is_wet() && unit.has(UnitAbility::Swim) &&
+             unit.data().movement_terrain.empty() && !unit.has(UnitAbility::Carry))
+        unit.remove_effect(UnitEffect::Bubble);   // the reference engine's step.rs move_action: lost on dry land
 }
 
-static void check_ice_bank_levels(GameState& st, int pid) {
+// the reference engine's polaris.rs ice_bank_levels: every Ice Bank moves to the current level, one level action at a time,
+// in tile order, for the tile's owner.
+static void check_ice_bank_levels(GameState& st, int) {
     for (auto& t : st.tiles)
-        if (t.has_improvement(ImprovementType::IceBank)) update_improvement_level(st, pid, t);
+        if (t.has_improvement(ImprovementType::IceBank)) update_improvement_level(st, t.owner, t);
 }
 
 void area_damage(GameState& st, int attacker_index) {
     const Unit& attacker = st.units[attacker_index];
     Player* ap = st.player(attacker.owner);
-    for (int ti : st.neighbors(attacker.coordinates)) {
-        const Tile& t = st.tiles[ti];
+    for (int dx = -1; dx <= 1; ++dx) {       // the reference engine's attack.rs area_damage: x outer, y inner
+      for (int dy = -1; dy <= 1; ++dy) {
+        if (dx == 0 && dy == 0) continue;
+        const Tile* tp = st.tile(attacker.coordinates.x + dx, attacker.coordinates.y + dy);
+        if (tp == nullptr) continue;
+        const Tile& t = *tp;
         if (t.unit < 0) continue;
         const Unit& d = st.units[t.unit];
         if (R::has_active_peace_treaty(st, d, ap)) continue;
@@ -677,6 +861,7 @@ void area_damage(GameState& st, int attacker_index) {
         }
         int dmg = attacker.has(UnitAbility::Tentacles) ? r.attack_damage : r.floored_half_attack_damage();
         push(st, attack(attacker.owner, attacker.coordinates, t.xy(), dmg));
+      }
     }
 }
 
@@ -688,14 +873,22 @@ static void exec_move(GameState& st, const Action& act) {
     if (ui < 0 || st.units[ui].id != act.i0 || (dst.unit >= 0 && dst.unit != ui)) return;
     Unit& unit = st.units[ui];
     int reason = act.i1;
-    if (!(unit.has(UnitAbility::Escape) && reason == MoveReason::Attack)) unit.moved = true;
-    if (unit.has(UnitAbility::Skate) && dst.terrain != Terrain::Ice) unit.make_exhausted();
+    // the reference engine's step.rs: a command move, or an attack advance without Escape, spends the unit; a push does
+    // not (nor does it exhaust a skater off the ice)
+    if (reason == MoveReason::Command || (reason == MoveReason::Attack && !unit.has(UnitAbility::Escape)))
+        unit.moved = true;
+    if (unit.has(UnitAbility::Skate) && dst.terrain != Terrain::Ice && reason != MoveReason::Push)
+        unit.make_exhausted();
     src.unit = -1;
     dst.unit = ui;
     unit.coordinates = dst.xy();
-    if (path.size() >= 2) unit.direction = static_cast<int8_t>(direction_between(path[path.size() - 2], path.back()));
+    if (path.size() >= 2) unit.direction = static_cast<int8_t>(facing_direction(path[path.size() - 2], path.back()));
     if (unit.passenger >= 0) st.units[unit.passenger].coordinates = dst.xy();
     Player* owner = st.player(unit.owner);
+    const bool not_push = reason != MoveReason::Push;
+    // the children in the reference engine's step.rs move_action's order (the last queued runs first)
+    check_step_on_poison(st, unit, dst);
+    check_bubble_step(st, unit, dst);
     if (dst.has_effect(TileEffect::Tentacle) && owner != nullptr) {
         int tt = tentacle_owner(st, dst, *owner);
         if (tt >= 0) {
@@ -704,34 +897,36 @@ static void exec_move(GameState& st, const Action& act) {
             push(st, attack(tu.owner, st.tiles[tt].xy(), dst.xy(), r.attack_damage));
         }
     }
-    if (unit.has(UnitAbility::AutoHeal) && reason != MoveReason::Push) push(st, heal(unit.owner, dst.xy(), 0));
-    check_step_on_poison(st, unit, dst);
-    check_bubble_step(st, unit, dst);
-    if (unit.has(UnitAbility::Tentacles)) update_tentacles(st);
-    if (unit.has(UnitAbility::AutoFreeze) && reason != MoveReason::Push)
-        push(st, freeze_area(unit.owner, dst.xy(), 1, true, false));
-    if (unit.has(UnitAbility::Stomp) && reason != MoveReason::Push) area_damage(st, ui);
-    if (unit.has(UnitAbility::AutoFlood)) push(st, at(AK::FloodTile, unit.owner, dst.xy()));
-    if (unit.has(UnitAbility::Algae)) {
+    if (unit.has(UnitAbility::AutoFreeze) && not_push) push(st, freeze_area(unit.owner, dst.xy(), 1, true, false));
+    if ((unit.has(UnitAbility::Stomp) || unit.has(UnitAbility::Tentacles)) && not_push) area_damage(st, ui);
+    if (unit.has(UnitAbility::AutoHeal) && not_push) push(st, at(AK::HealOthers, unit.owner, dst.xy()));
+    if (unit.has(UnitAbility::AutoFlood) && not_push) push(st, at(AK::FloodTile, unit.owner, dst.xy()));
+    if (unit.has(UnitAbility::Algae) && not_push) {
         for (XY c : path) {
             const Tile& pt = st.at(c);
             if (pt.is_water() && !pt.has_effect(TileEffect::Algae))
                 push(st, build(unit.owner, ImprovementType::AlgaeSpawn, c, false));
         }
     }
-    if (unit.has_follower() && path.size() >= 2) {
-        Unit* f = st.find_unit(unit.follower);
+    if (unit.has(UnitAbility::Tentacles)) update_tentacles(st);
+    const int sight = unit.data().sight_range();
+    const int owner_id = unit.owner;
+    for (auto it = path.rbegin(); it != path.rend(); ++it)   // the engine's path is destination first
+        explore_from_tile(st, owner_id, st.at(*it), sight, true);
+    int emb = R::will_unit_embark(st, st.units[ui], dst);
+    if (emb == 1)
+        push(st, at(AK::Embark, owner_id, dst.xy()));
+    else if (emb == 2)
+        push(st, at(AK::Disembark, owner_id, dst.xy()));
+    if (st.units[ui].has_follower() && path.size() >= 2) {   // pull the centipede body along
+        Unit* f = st.find_unit(st.units[ui].follower);
         if (f != nullptr && chebyshev(f->coordinates, dst.xy()) >= 2)
             push(st, move(f->owner, f->id, {f->coordinates, path[path.size() - 2]}, MoveReason::Command));
     }
-    int emb = R::will_unit_embark(st, unit, dst);
-    if (emb == 1)
-        push(st, at(AK::Embark, unit.owner, dst.xy()));
-    else if (emb == 2)
-        push(st, at(AK::Disembark, unit.owner, dst.xy()));
-    int sight = unit.data().sight_range();
-    int owner_id = unit.owner;
-    for (XY c : path) explore_from_tile(st, owner_id, st.at(c), sight, true);
+    // ending on another player's city is an attack on its owner (embassies fall both ways)
+    Player* actor = st.player(act.pid);
+    if (dst.is_city() && dst.owner != 0 && dst.owner != act.pid && actor != nullptr)
+        modify_relations_from_attack(st, *actor, dst.owner);
 }
 
 static void exec_embark(GameState& st, const Action& act) {
@@ -776,31 +971,46 @@ static void exec_disembark(GameState& st, const Action& act) {
     Unit& land = st.units[li];
     if (!boat.has(UnitAbility::Protect)) land.health = boat.health;
     land.direction = boat.direction;
+    // the reference engine's units.rs: the vehicle took the passenger's own effect list at embark, so the passenger lands
+    // with every effect the boat gained (a Cloak boat hidden as it moved lands an invisible Cloak)
+    land.effects = boat.effects;
     land.coordinates = act.a;
     land.make_exhausted();
     tile.unit = li;
-    int delta = R::unit_score(st, land) - R::unit_score(st, boat);
-    if (delta) add_score(st, land.owner, delta);
+    if (land.has(UnitAbility::Grow)) {   // a Grow passenger older than two turns comes ashore grown
+        const Player* p = st.player(act.pid);
+        if (p != nullptr) {
+            const std::vector<int> ups = R::unlocked_upgrades_for_unit(st, *p, land.type);
+            if (!ups.empty() && st.current_turn - land.created_turn > 2) {
+                Action u = at(AK::Upgrade, act.pid, act.a);
+                u.i0 = ups[0];
+                u.i1 = 0;
+                push(st, u);
+            }
+        }
+    }
+    int delta = R::unit_score(st, st.units[li]) - R::unit_score(st, st.units[bi]);
+    if (delta) add_score(st, st.units[li].owner, delta);
 }
 
 static void perform_attack(GameState& st, int pid, XY origin, XY target, int damage) {
     Tile& ttile = st.at(target);
+    Tile* otile = origin.null() ? nullptr : st.tile(origin);
+    Unit* attacker = (otile != nullptr && otile->unit >= 0) ? &st.units[otile->unit] : nullptr;
+    // the reference engine's attack.rs perform_attack: the unit at the origin turns to the target and loses Boosted, hit or
+    // not; the actor is its owner unless it strikes its own tile
+    if (attacker != nullptr) {
+        attacker->direction = static_cast<int8_t>(facing_direction(origin, target));
+        attacker->remove_effect(UnitEffect::Boosted);
+        if (origin != target) pid = attacker->owner;
+    }
     if (ttile.unit < 0) {
-        const Tile* otile0 = origin.null() ? nullptr : st.tile(origin);
-        const Unit* attacker0 = (otile0 != nullptr && otile0->unit >= 0) ? &st.units[otile0->unit] : nullptr;
-        if (attacker0 != nullptr && attacker0->has(UnitAbility::Drench) && R::is_floodable(ttile))
+        if (attacker != nullptr && attacker->has(UnitAbility::Drench) && R::is_floodable(ttile))
             push(st, at(AK::FloodTile, pid, target));
         return;
     }
     Unit& defender = st.units[ttile.unit];
-    Tile* otile = origin.null() ? nullptr : st.tile(origin);
-    Unit* attacker = (otile != nullptr && otile->unit >= 0) ? &st.units[otile->unit] : nullptr;
-    if (attacker != nullptr && origin != target) {
-        pid = attacker->owner;
-        attacker->direction = static_cast<int8_t>(direction_between(origin, target));
-        defender.direction = static_cast<int8_t>(direction_between(target, origin));
-        attacker->remove_effect(UnitEffect::Boosted);
-    }
+    defender.direction = static_cast<int8_t>(facing_direction(target, origin));   // a null origin is (-1, -1)
     defender.remove_effect(UnitEffect::Boosted);
     defender.remove_effect(UnitEffect::Swift);
     defender.remove_effect(UnitEffect::Bubble);
@@ -865,18 +1075,27 @@ static void exec_heal(GameState& st, const Action& act) {
     u.health = std::min(u.health + amount, R::max_health(st, u));
 }
 
+// the reference engine's units.rs upgrade: a new unit replaces the old one and keeps its id, home, flags, facing, follower,
+// effects and passenger; it starts unpromoted with no kills; a boat keeps the old health, any other unit the old
+// missing health; then it explores with its own sight.
 static void exec_upgrade(GameState& st, const Action& act) {
     Tile& tile = st.at(act.a);
     if (tile.unit < 0) return;
     Unit& old = st.units[tile.unit];
     Player* p = st.player(act.pid);
     p->currency -= act.i1;
-    int before = R::unit_score(st, old);
-    int old_max = R::max_health(st, old), old_hp = old.health;
+    const int before = R::unit_score(st, old);
+    const int missing = R::max_health(st, old) - old.health;
     old.type = act.i0;
-    int new_max = R::max_health(st, old);
-    if (!old.has(UnitAbility::Carry)) old.health = new_max - std::min(old_max - old_hp, new_max - 1);
-    add_score(st, old.owner, R::unit_score(st, old) - before);
+    old.promotion_level = 0;
+    old.xp = 0;
+    old.created_turn = st.current_turn;
+    if (!old.has(UnitAbility::Carry)) {
+        const int new_health = old.data().health;
+        old.health = new_health - std::min(missing, new_health - 1);
+    }
+    push(st, increase_score(act.pid, R::unit_score(st, old) - before));
+    explore_from_tile(st, act.pid, tile, old.data().sight_range(), true);
 }
 
 static void exec_convert(GameState& st, const Action& act) {
@@ -885,6 +1104,24 @@ static void exec_convert(GameState& st, const Action& act) {
     if (tt.unit < 0) return;
     Unit& victim = st.units[tt.unit];
     if (victim.owner == act.pid) return;
+    // the reference engine's attack.rs convert: a conversion of another player's unit counts for a started Convert task; a
+    // converted chain member brings the rest of its chain along
+    {
+        Player* p = st.player(ot.unit >= 0 ? st.units[ot.unit].owner : act.pid);
+        Task* task = (p != nullptr && victim.owner != NATURE_PLAYER_ID) ? p->get_task(TaskType::Convert) : nullptr;
+        if (task != nullptr && task->started) {
+            if (!task->completed) task->counter += 1;
+            check_task(st, p, TaskType::Convert);
+        }
+        for (int linked : {victim.follower, victim.leader}) {
+            Unit* lu = linked ? st.find_unit(linked) : nullptr;
+            if (lu != nullptr && lu->owner != act.pid) {
+                Action c = at(AK::Convert, act.pid, victim.coordinates);
+                c.b = lu->coordinates;
+                push(st, c);
+            }
+        }
+    }
     if (ot.unit >= 0) {
         Unit& conv = st.units[ot.unit];
         conv.attacked = true;
@@ -893,26 +1130,43 @@ static void exec_convert(GameState& st, const Action& act) {
     int old = victim.owner;
     victim.owner = act.pid;
     victim.make_exhausted();
-    if (!victim.has(UnitAbility::Independent)) victim.home = R::current_capital(st, *st.player(act.pid));
-    if (victim.passenger >= 0) {
-        st.units[victim.passenger].owner = act.pid;
-        st.units[victim.passenger].home = victim.home;
+    if (!victim.has(UnitAbility::Independent)) {
+        victim.home = R::current_capital(st, *st.player(act.pid));
+        if (victim.passenger >= 0) st.units[victim.passenger].home = victim.home;
     }
+    if (victim.passenger >= 0) st.units[victim.passenger].owner = act.pid;
     int sc = R::unit_score(st, victim);
     push(st, increase_score(act.pid, sc));
     push(st, decrease_score(old, sc));
     explore_from_tile(st, act.pid, tt, victim.data().sight_range(), true);
 }
 
+// the reference engine's step.rs disband: a chain's follower is disbanded too (paid) and a leader lets the unit go; half the
+// full cost comes back one star at a time when paid; the unit's score goes (queued); a Tentacles unit's tentacle tiles
+// are refreshed.
 static void exec_disband(GameState& st, const Action& act) {
     Tile& tile = st.at(act.a);
     if (tile.unit < 0) return;
-    const Unit& u = st.units[tile.unit];
-    tile.unit = -1;
-    add_score(st, u.owner, -R::unit_score(st, u));
-    int cost = R::full_cost(st, u);
+    const int ui = tile.unit;
+    if (st.units[ui].follower) {
+        Unit* f = st.find_unit(st.units[ui].follower);
+        if (f != nullptr) {
+            Action d = at(AK::DisbandUnit, act.pid, f->coordinates);
+            d.f0 = true;
+            push(st, d);
+        }
+    }
+    if (st.units[ui].leader) {
+        Unit* lead = st.find_unit(st.units[ui].leader);
+        if (lead != nullptr) lead->follower = 0;
+    }
+    const Unit& u = st.units[ui];
+    const int cost = R::full_cost(st, u);
     if (act.f0 && cost >= 2)
         for (int k = 0; k < cost / 2; ++k) push(st, increase_currency(act.pid, 1));
+    push(st, decrease_score(u.owner, cost * 5));
+    tile.unit = -1;
+    if (u.has(UnitAbility::Tentacles)) update_tentacles(st);
 }
 
 // =================================================================================================
@@ -962,6 +1216,8 @@ static void exec_build(GameState& st, const Action& act) {
         for (int k = 0; k < data.population_reward; ++k)
             subs.push_back(increase_population(pid, coords, tile.ruling_city));
     }
+    // the reference engine's economy.rs build: a Canal floods its tile
+    if (data.has(ImprovementAbility::Flood)) subs.push_back(at(AK::FloodTile, pid, coords));
     if (data.has(ImprovementAbility::Fill)) tile.drain();
     for (const auto& c : data.creates) {
         if (c.terrain) {
@@ -969,44 +1225,59 @@ static void exec_build(GameState& st, const Action& act) {
             tile.resource = 0;
             tile.update_altitude();
         }
-        if (c.resource && tile.resource == 0) subs.push_back(at_i0(AK::CreateResource, pid, coords, c.resource));
+        // a created resource is made unless the player already sees one there
+        if (c.resource && R::visible_resource(st, pid, tile) == 0)
+            subs.push_back(at_i0(AK::CreateResource, pid, coords, c.resource));
         if (c.unit) subs.push_back(train(pid, c.unit, coords, 0));
         if (c.effect) tile.add_effect(c.effect);
     }
-    if (data.has(ImprovementAbility::Manual) && tile.unit >= 0) st.units[tile.unit].make_exhausted();
+    if (data.has(ImprovementAbility::Manual) && tile.unit >= 0) {
+        // the builder is spent; an Invisible one is revealed
+        if (st.units[tile.unit].has_effect(UnitEffect::Invisible)) subs.push_back(at(AK::Reveal, pid, coords));
+        st.units[tile.unit].make_exhausted();
+    }
     check_surrounding_area(st, pid, tile);
     if (data.has(ImprovementAbility::Unique)) p->built_unique |= uint64_t(1) << itype;
     push_sub(st, subs);
 }
 
+// the reference engine's economy.rs destroy. Queue (last runs first): the score, the surrounding re-levelling, the route
+// updates, the population losses.
 static void exec_destroy_improvement(GameState& st, const Action& act) {
     Tile& tile = st.at(act.a);
     if (!tile.has_imp) return;
     const ImprovementData& data = tile.imp.data();
-    int level = tile.imp.level;
-    push(st, decrease_score(tile.owner != 0 ? tile.owner : act.pid, R::improvement_score(st, tile)));
-    if (!tile.ruling_city.null()) {
-        int n = R::population_at_level(data, level);
-        for (int k = 0; k < n; ++k) push(st, decrease_population(act.pid, tile.ruling_city));
-    }
-    int first_res = 0;
-    for (const auto& r : data.terrain_requirements) {
-        if (r.resource) {
-            first_res = r.resource;
-            break;
-        }
-    }
-    if (first_res && !data.has(ImprovementAbility::Consumed)) tile.resource = first_res;
+    const int pid = act.pid;
+    push(st, decrease_score(pid, R::improvement_score(st, tile)));
+    const int population = R::population_at_level(data, tile.imp.level);
+    const XY ruling = tile.ruling_city;
+    for (const auto& r : data.terrain_requirements)
+        if (r.resource) tile.resource = r.resource;
+    const bool routes = data.is_route_opener() || data.has(ImprovementAbility::Bridge);
+    if (routes) tile.has_road = false;
     tile.clear_improvement();
-    if (data.is_route_opener() || data.type == ImprovementType::Bridge) {
-        push(st, update_city_connections(act.pid, all_player_ids(st)));
-        push(st, make(AK::UpdateRoutes, act.pid));
+    check_surrounding_area(st, pid, tile);
+    if (routes) {
+        push(st, update_city_connections(pid, {pid}));
+        push(st, make(AK::UpdateRoutes, pid));
     }
+    if (!ruling.null())
+        for (int k = 0; k < std::max(0, population); ++k) push(st, decrease_population(pid, ruling));
 }
 
 // =================================================================================================
 // Research (spec 05 §1)
 // =================================================================================================
+// Capital vision (the reference engine's turns.rs start_turn and step.rs research): explore the capital of every known player
+// `p` has not explored.
+static void reveal_known_capitals(GameState& st, const Player& p) {
+    if (!R::has_player_ability(p, PlayerAbility::CapitalVision)) return;
+    for (const auto& o : st.players) {
+        if (o.id == NATURE_PLAYER_ID || o.id == p.id || !p.knows(o.id) || o.start_tile.null()) continue;
+        if (!st.at(o.start_tile).get_explored(p.id)) push(st, at(AK::Explore, p.id, o.start_tile));
+    }
+}
+
 void learn_tech(GameState& st, Player& player, int tech, int cost, bool use_actions) {
     if (player.has_tech(tech)) return;
     player.add_tech(tech);
@@ -1017,6 +1288,9 @@ void learn_tech(GameState& st, Player& player, int tech, int cost, bool use_acti
     else
         add_score(st, player.id, td.cost * 100);
     for (int t : td.task_unlocks) enable_task(st, &player, t);
+    if (use_actions && std::find(td.ability_unlocks.begin(), td.ability_unlocks.end(),
+                                 int(PlayerAbility::CapitalVision)) != td.ability_unlocks.end())
+        reveal_known_capitals(st, player);
     check_task(st, &player, TaskType::Genius);
 }
 
@@ -1028,7 +1302,7 @@ static void exec_examine_ruins(GameState& st, const Action& act) {
     Tile& tile = st.at(act.a);
     Player* p = st.player(pid);
     tile.clear_improvement();
-    if (tile.unit >= 0) st.units[tile.unit].make_exhausted();
+    if (tile.unit >= 0) make_exhausted(st, st.units[tile.unit]);
     int r = act.i0;
     if (r == RuinsReward::Resources) {
         for (int k = 0; k < 10; ++k) push(st, increase_currency(pid, 1));
@@ -1057,12 +1331,13 @@ static void exec_examine_ruins(GameState& st, const Action& act) {
         train_on_occupied_space(st, pid, act.a, DATA.unit_override(UnitType::Swordsman, p->tribe));
     } else if (r == RuinsReward::SuperUnit) {
         train_on_occupied_space(st, pid, act.a, DATA.unit_override(UnitType::Giant, p->tribe));
-    } else if (r == RuinsReward::City) {
-        for (int ni : st.neighbors(act.a)) {
-            Tile& n = st.tiles[ni];
-            if (n.terrain != Terrain::Ice) {
-                n.terrain = Terrain::Water;
-                n.update_altitude();
+    } else if (r == RuinsReward::City) {   // the reference engine's ruins.rs lost_city: the four cardinal tiles become water
+        const int cross[4][2] = {{-1, 0}, {0, -1}, {0, 1}, {1, 0}};
+        for (const auto& d : cross) {
+            Tile* n = st.tile(act.a.x + d[0], act.a.y + d[1]);
+            if (n != nullptr && n->terrain != Terrain::Ice) {
+                n->terrain = Terrain::Water;
+                n->update_altitude();
             }
         }
         Improvement imp;
@@ -1099,8 +1374,30 @@ static void exec_scout_move(GameState& st, const Action& act) {
 // =================================================================================================
 // Turn structure (spec 06 §4, spec 09 §5)
 // =================================================================================================
+// the reference engine's turns.rs tribe_connection: meet every unknown player whose unit (not hidden from `p`) or city stands
+// on a tile `p` has explored, in tile order.
+static void tribe_connection(GameState& st, Player& p) {
+    int others = 0;
+    for (const auto& q : st.players)
+        if (q.id != NATURE_PLAYER_ID) ++others;
+    if (p.n_known >= others) return;
+    for (const auto& t : st.tiles) {
+        if (!t.get_explored(p.id)) continue;
+        int unit_owner = -1;
+        if (t.unit >= 0 && !R::is_invisible(st, st.units[t.unit], p.id)) unit_owner = st.units[t.unit].owner;
+        const bool unit_unknown =
+            unit_owner >= 0 && unit_owner != p.id && unit_owner != NATURE_PLAYER_ID && !p.knows(unit_owner);
+        const bool city_unknown = t.is_city() && t.owner != 0 && t.owner != p.id && !p.knows(t.owner);
+        if (unit_unknown) push(st, at_i0(AK::Meet, p.id, t.xy(), unit_owner));
+        if (city_unknown && (!unit_unknown || unit_owner != t.owner)) push(st, at_i0(AK::Meet, p.id, t.xy(), t.owner));
+    }
+}
+
+// StartTurnAction.CheckDiplomacy, as the reference engine's turns.rs diplomacy: messages newest first; a message from a
+// player `p` has not met introduces it.
 static void check_diplomacy(GameState& st, Player& p) {
     std::vector<DiplomacyMessage> msgs(p.messages, p.messages + p.n_messages);
+    std::reverse(msgs.begin(), msgs.end());
     for (const auto& m : msgs) {
         if (m.type != DiplomacyMessageType::PeaceRequest) continue;
         const Player* sender = st.player(m.sender);
@@ -1119,6 +1416,7 @@ static void check_diplomacy(GameState& st, Player& p) {
             if (tr.type == CommandTriggerType::PeaceRequest && tr.player_id == p.id && tr.opponent_id == m.sender)
                 found = true;
         if (!found) push(st, with_i0(AK::ReceiveDiplomacyMessage, p.id, m.sender));
+        if (!p.knows(m.sender)) push(st, at_i0(AK::Meet, p.id, p.start_tile, m.sender));
     }
     for (int s = 0; s < PLAYER_SLOTS; ++s) {
         DiplomacyRelation& r = p.relations[s];
@@ -1156,6 +1454,10 @@ static void exec_start_turn(GameState& st, const Action& act) {
                 int w = R::calculate_work(st, t, lvl);
                 if (w > 0) push(st, increase_currency(pid, w));
             }
+            if (p != nullptr && pid != NATURE_PLAYER_ID) {   // the reference engine's turns.rs start_turn
+                Action a;
+                if (restore_climate(*p, t, &a)) push(st, std::move(a));
+            }
         } else if (t.has_imp) {
             int w = R::calculate_work_foreign(st, t, *p);
             if (w > 0) push(st, increase_currency(pid, w));
@@ -1167,7 +1469,9 @@ static void exec_start_turn(GameState& st, const Action& act) {
         check_task(st, p, TaskType::Pacifist);
         check_task(st, p, TaskType::Explorer);
         check_task(st, p, TaskType::Wealth);
+        tribe_connection(st, *p);
         check_diplomacy(st, *p);
+        reveal_known_capitals(st, *p);
     }
 }
 
@@ -1246,33 +1550,52 @@ static void exec_freeze_unit(GameState& st, const Action& act) {
     }
 }
 
+// the reference engine's polaris.rs freeze_area: connections and routes first, then from the far end of the sorted area,
+// FreezeTile where freezable and FreezeUnit on any unit there, seen or not, that is not the actor's, not at peace or
+// in cool-down with it, and not frozen yet.
 static void exec_freeze_area(GameState& st, const Action& act) {
     Player* p = st.player(act.pid);
+    const auto area = st.area_sorted(act.a, act.i0, true, true);
+    if (p == nullptr || area.empty()) return;
     push(st, update_city_connections(act.pid, {act.pid}));
     push(st, make(AK::UpdateRoutes, act.pid));
-    for (int ti : st.area_sorted(act.a, act.i0, true, true)) {
-        const Tile& t = st.tiles[ti];
+    for (auto it = area.rbegin(); it != area.rend(); ++it) {
+        const Tile& t = st.tiles[*it];
         if (R::is_freezable(st, t, *p, act.f1)) push(st, at(AK::FreezeTile, act.pid, t.xy()));
-        Unit* u = R::visible_unit(st, t, p->id);
-        if (act.f0 && u != nullptr && R::is_freezable_unit(st, *u, *p))
-            push(st, freeze_unit(act.pid, NULL_XY, t.xy(), 0));
+        if (act.f0 && t.unit >= 0) {
+            const Unit& u = st.units[t.unit];
+            if (!R::has_active_peace_treaty(st, u, p) && !u.has_effect(UnitEffect::Frozen))
+                push(st, freeze_unit(act.pid, NULL_XY, t.xy(), 0));
+        }
     }
 }
 
+// the reference engine's polaris.rs break_ice: an Invisible unit there of a player not at peace is revealed instead; ice
+// still breakable becomes Ocean, or Water beside Field, Mountain or Forest, with the default skin; the ice banks are
+// levelled again.
 static void exec_break_ice(GameState& st, const Action& act) {
     Tile& t = st.at(act.a);
-    if (t.terrain != Terrain::Ice) return;
-    if (t.unit >= 0 && R::is_invisible(st, st.units[t.unit], act.pid)) {
-        push(st, at(AK::Reveal, act.pid, act.a));
-        return;
+    if (t.unit >= 0) {
+        const Unit& u = st.units[t.unit];
+        if (u.has_effect(UnitEffect::Invisible) && u.owner != act.pid && !R::has_peace_with(st.player(act.pid), u.owner)) {
+            push(st, at(AK::Reveal, act.pid, act.a));
+            return;
+        }
     }
-    const Tile* orth[4] = {st.tile(t.x + 1, t.y), st.tile(t.x - 1, t.y), st.tile(t.x, t.y + 1), st.tile(t.x, t.y - 1)};
-    bool near_land = false;
-    for (const Tile* n : orth)
-        if (n != nullptr && n->terrain != Terrain::Ice && n->is_land()) near_land = true;
-    t.terrain = near_land ? Terrain::Water : Terrain::Ocean;
-    t.climate = 0;
-    t.update_altitude();
+    if (R::has_breakable_ice(st, t, act.pid)) {
+        t.terrain = Terrain::Ocean;
+        const int orth[4][2] = {{-1, 0}, {0, -1}, {0, 1}, {1, 0}};
+        for (const auto& d : orth) {
+            const Tile* n = st.tile(t.x + d[0], t.y + d[1]);
+            if (n != nullptr &&
+                (n->terrain == Terrain::Field || n->terrain == Terrain::Mountain || n->terrain == Terrain::Forest)) {
+                t.terrain = Terrain::Water;
+                break;
+            }
+        }
+        t.skin = 0;
+        t.update_altitude();
+    }
     check_ice_bank_levels(st, act.pid);
 }
 
@@ -1310,63 +1633,147 @@ static void exec_explode(GameState& st, const Action& act) {
     tile.unit = -1;
 }
 
+static Unit profile_unit(int pid, int utype, XY coords, XY home, int direction);
+
+// the reference engine's linked.rs eat: a Segment is trained behind the eater, on the first free tile a Segment led by it
+// could stand on, fanning out from the opposite of its facing (0, -1, +1, -2, +2, ...); it is linked to the eater,
+// made like any new unit (a home only on a city tile), explores, re-levels the area around it, and scores.
 static void exec_eat(GameState& st, const Action& act) {
-    int tail_i = st.find_unit_index(act.i0);
+    const int tail_i = st.find_unit_index(act.i0);
     if (tail_i < 0) return;
-    const Unit& tail = st.units[tail_i];
-    int d0 = tail.direction < 8 ? (tail.direction + 4) % 8 : 0;
-    R::PathSettings settings = R::settings_for_unit(st, tail);
-    const Tile& origin = st.at(tail.coordinates);
-    for (int i = 1; i < 9; ++i) {
-        int s = (i % 2) ? 1 : -1;
-        int d = pymod(d0 + s * (i >> 1), 8);
-        XY tc = st.units[tail_i].coordinates;
-        Tile* t = st.tile(tc.x + DIR_DX[d], tc.y + DIR_DY[d]);
-        if (t == nullptr || t->unit >= 0 || !R::is_tile_accessible(st, *t, &origin, settings)) continue;
-        int owner = st.units[tail_i].owner;
-        XY home = st.units[tail_i].home;
-        int tail_id = st.units[tail_i].id;
-        int si = new_unit(st, owner, UnitType::Segment, t->xy(), home);
-        st.units[si].leader = tail_id;
-        st.units[tail_i].follower = st.units[si].id;
-        t->unit = si;
-        add_score(st, owner, R::unit_score(st, st.units[si]));
-        return;
+    const int d = st.units[tail_i].direction;
+    const int opposite = d < 4 ? d + 4 : d - 4;
+    Unit profile = profile_unit(act.pid, UnitType::Segment, XY(0, 0), XY(0, 0), GridDirection::SW);
+    profile.leader = st.units[tail_i].id;
+    profile.created_turn = st.current_turn;
+    const R::PathSettings settings = R::settings_for_unit(st, profile);
+    Tile* target = nullptr;
+    for (int i = 1; i <= 8; ++i) {
+        const int offset = ((i - 1) % 2 == 0) ? i / 2 : -(i >> 1);
+        const int dir = (offset + opposite + 8) % 8;
+        const XY tc = st.units[tail_i].coordinates;
+        Tile* t = st.tile(tc.x + DIR_DX[dir], tc.y + DIR_DY[dir]);
+        if (t != nullptr && t->unit < 0 && R::is_tile_accessible(st, *t, t, settings)) {
+            target = t;
+            break;
+        }
     }
+    if (target == nullptr || st.player(act.pid) == nullptr) return;
+    const bool independent = DATA.units[UnitType::Segment].has(UnitAbility::Independent);
+    const XY home = target->is_city() && !independent ? target->xy() : NULL_XY;
+    const int si = new_unit(st, act.pid, UnitType::Segment, target->xy(), home);
+    st.units[si].leader = st.units[tail_i].id;
+    st.units[tail_i].follower = st.units[si].id;
+    target->unit = si;
+    explore_from_tile(st, act.pid, *target, st.units[si].data().sight_range(), true);
+    check_surrounding_area(st, act.pid, *target);
+    push(st, increase_score(act.pid, R::unit_score(st, st.units[si])));
 }
 
 // =================================================================================================
-// Infiltration (commands.py infiltrate / _infiltration_score)
+// Infiltration (the reference engine's infiltrate.rs)
 // =================================================================================================
-static double infiltration_score(GameState& st, const Tile& t, const Player& player) {
-    uint32_t h = st.random_hash.hash({t.x, t.y, st.current_turn});
-    double s = double(st.random_hash.range_float(0.0f, static_cast<float>(0.1), {static_cast<int32_t>(h)}));
-    if (t.is_city()) s += 2.0;
-    if (t.is_water()) s -= 0.1;
-    if (t.resource != 0) s += 0.5;
-    if (R::terrain_defence_bonus(player, t.terrain) > 1) s += 1.0;
-    return s;
+// infiltrate.rs profile_unit: a unit that is not on the board (id 0), fresh and at full health.
+static Unit profile_unit(int pid, int utype, XY coords, XY home, int direction) {
+    Unit u;
+    u.id = 0;
+    u.owner = pid;
+    u.type = utype;
+    u.coordinates = coords;
+    u.home = home;
+    u.health = DATA.units[utype].health;
+    u.moved = false;
+    u.attacked = false;
+    u.direction = static_cast<int8_t>(direction);
+    u.previous_turn_end_coordinates = XY(0, 0);
+    return u;
 }
 
-void infiltrate(GameState& st, int pid, XY origin, XY target) {
-    push(st, at(AK::KillUnit, pid, origin));
-    Tile& C = st.at(target);
-    Player* player = st.player(pid);
+// infiltrate.rs rebellion_weight, in float32: a seeded jitter in [0, 0.1), +2 for a city, -0.1 on water, +0.5 for a
+// resource the player sees, +1 where its first technology listing the terrain gives a defence bonus, -0.5 on a poison
+// improvement unless its tribe resists poison.
+static float rebellion_weight(GameState& st, int pid, XY c) {
+    const uint32_t h = st.random_hash.hash({c.x, c.y, st.current_turn});
+    float w = st.random_hash.range_float(0.0f, static_cast<float>(0.1), {static_cast<int32_t>(h)});
+    const Tile& tile = st.at(c);
+    const Player& p = *st.player(pid);
+    if (tile.is_city()) w = w + 2.0f;
+    if (tile.terrain == Terrain::Water || tile.terrain == Terrain::Ocean) w = w + -0.1f;
+    if (R::visible_resource(st, pid, tile) != 0) w = w + 0.5f;
+    if (R::terrain_defence_bonus(p, tile.terrain) > 1) w = w + 1.0f;
+    if (tile.has_imp && tile.imp.data().has(ImprovementAbility::Poison) &&
+        !DATA.tribes[p.tribe].has(TribeAbility::PoisonResist))
+        w = w + -0.5f;
+    return w;
+}
+
+// infiltrate.rs infiltrate: the infiltrator (the unit on the origin, a Cloak if none) is killed at once and the city's
+// rebellion reward queued.
+static void exec_infiltrate(GameState& st, const Action& act) {
+    const Tile* o = st.tile(act.a);
+    const int kind = (o != nullptr && o->unit >= 0) ? st.units[o->unit].type : static_cast<int>(UnitType::Cloak);
+    exec_kill_unit(st, at(AK::KillUnit, act.pid, act.a));   // attack.rs kill, at once
+    push(st, at_i0(AK::InfiltrationReward, act.pid, act.b, kind));
+}
+
+// infiltrate.rs reward, the rebellion: the city's raw production is robbed and the city marked robbed; a full-health
+// profile of the infiltrator strikes the city's defender (after the daggers are queued, so its fall comes first).
+// Daggers of the actor's tribe are trained, facing the city, on the free tiles the city rules that a dagger (or, with
+// Water movement, a Pirate) may stand on, in the order x then y, then on the city itself if its defender falls or it
+// has none; the best min(level, 5) by rebellion weight, .NET-sorted. A dagger on water a dagger cannot stand on embarks
+// into a Pirate.
+static void exec_infiltration_reward(GameState& st, const Action& act) {
+    const int pid = act.pid;
+    const XY city = act.a;
+    Tile* cp = st.tile(city);
+    Player* p = st.player(pid);
+    if (cp == nullptr || !cp->has_imp || p == nullptr) return;
+    Tile& C = *cp;
+    const Unit temporary = profile_unit(pid, act.i0, city, XY(0, 0), GridDirection::S);
     push(st, increase_currency(pid, R::raw_production(st, C)));
     C.imp.add_effect(ImprovementEffect::robbed);
-    int dagger = DATA.unit_override(UnitType::Dagger, player->tribe);
-    std::vector<int> cands;
-    for (int ti : st.area(target, C.imp.border_size, true, false)) {
-        const Tile& t = st.tiles[ti];
-        if (t.ruling_city == target && t.unit < 0 && t.is_land()) cands.push_back(ti);
+    const int di = C.unit;
+    int dealt = 0;
+    if (di >= 0) dealt = R::battle_results(st, temporary, st.units[di], true, false).attack_damage;
+    const bool survives = di >= 0 && dealt < st.units[di].health;
+    const int kind = DATA.unit_override(UnitType::Dagger, p->tribe);
+    const bool water = R::movement_unlocked(*p, Terrain::Water);
+    const Unit land = profile_unit(pid, kind, city, city, GridDirection::SW);
+    const Unit sea = profile_unit(pid, UnitType::Pirate, city, city, GridDirection::SW);
+    auto placeable = [&](const Unit& u, const Tile& t) {
+        return R::is_tile_accessible(st, t, &t, R::settings_for_unit(st, u));
+    };
+    const int r = C.imp.border_size;
+    std::vector<XY> cands;
+    for (int xx = city.x - r; xx <= city.x + r; ++xx) {
+        for (int yy = city.y - r; yy <= city.y + r; ++yy) {
+            const XY c(xx, yy);
+            const Tile* t = st.tile(c);
+            if (c == city || t == nullptr || t->ruling_city != city || t->unit >= 0) continue;
+            if (placeable(land, *t) || (water && placeable(sea, *t))) cands.push_back(c);
+        }
     }
-    if (C.unit < 0) cands.push_back(st.tile_index(target));
-    std::vector<std::pair<double, int>> keyed;
-    for (int ti : cands) keyed.push_back({-infiltration_score(st, st.tiles[ti], *player), ti});
-    std::stable_sort(keyed.begin(), keyed.end(),
-                     [](const std::pair<double, int>& a, const std::pair<double, int>& b) { return a.first < b.first; });
-    int n = std::min(std::min(C.imp.level, 5), static_cast<int>(keyed.size()));
-    for (int k = n - 1; k >= 0; --k) push(st, train_home(pid, dagger, st.tiles[keyed[k].second].xy(), 0, target));
+    if (!survives) cands.push_back(city);
+    if (cands.size() > 1) {
+        std::vector<float> keys;
+        std::vector<int> order;
+        for (size_t k = 0; k < cands.size(); ++k) {
+            keys.push_back(-rebellion_weight(st, pid, cands[k]));
+            order.push_back(static_cast<int>(k));
+        }
+        introsort_kv(keys, order, [](float x, float y) { return x < y ? -1 : (x > y ? 1 : 0); });
+        std::vector<XY> sorted;
+        for (int k : order) sorted.push_back(cands[k]);
+        cands.swap(sorted);
+    }
+    const int n = std::min(std::min(C.imp.level, 5), static_cast<int>(cands.size()));
+    for (int k = n - 1; k >= 0; --k) {
+        const Tile& t = st.at(cands[k]);
+        if (water && (t.terrain == Terrain::Water || t.terrain == Terrain::Ocean) && !placeable(land, t))
+            push(st, at(AK::Embark, pid, cands[k]));
+        push(st, train_facing(pid, kind, cands[k], 0, city));
+    }
+    if (di >= 0) perform_attack(st, pid, NULL_XY, city, dealt);
 }
 
 // =================================================================================================
@@ -1420,16 +1827,15 @@ static bool is_valid(GameState& st, const Action& a) {
 static void execute(GameState& st, Action& a) {
     int pid = a.pid;
     switch (a.kind) {
-        case AK::IncreaseCurrency: {
+        case AK::IncreaseCurrency: {   // the reference engine's step.rs: never below 0; Wealth checked on every gain
             Player* p = st.player(pid);
-            if (p != nullptr) p->currency += a.i0;
+            if (p != nullptr) {
+                p->currency = std::max(0, p->currency + a.i0);
+                check_task(st, p, TaskType::Wealth);
+            }
             break;
         }
-        case AK::IncreaseScore: {
-            Player* p = st.player(pid);
-            if (p != nullptr) p->score = std::max(0, p->score + a.i0);
-            break;
-        }
+        case AK::IncreaseScore: add_score(st, pid, a.i0); break;
         case AK::DecreaseScore: {
             Player* p = st.player(pid);
             if (p != nullptr) p->score = std::max(0, p->score - a.i0);
@@ -1517,18 +1923,20 @@ static void execute(GameState& st, Action& a) {
             for (const auto& g : t.imp.data().growth_rewards) {
                 if (!t.ruling_city.null())
                     for (int k = 0; k < g.population; ++k) push(st, increase_population(pid, a.a, t.ruling_city));
-                if (g.score > 0) push(st, increase_score(t.owner != 0 ? t.owner : pid, g.score));
+                if (g.score > 0) push(st, increase_score(pid, g.score));
             }
+            check_surrounding_area(st, pid, t);
             break;
         }
         case AK::ImprovementLevelDown: {
             Tile& t = st.at(a.a);
+            if (t.imp.level == 0) break;
             t.imp.level -= a.i0;
             for (const auto& g : t.imp.data().growth_rewards) {
                 if (!t.ruling_city.null())
                     for (int k = 0; k < g.population; ++k) push(st, decrease_population(pid, t.ruling_city));
-                if (g.score > 0) add_score(st, t.owner, -g.score);
             }
+            check_surrounding_area(st, pid, t);
             break;
         }
         case AK::RuleArea: rule_area(st, pid, st.at(a.a), true); break;
@@ -1568,16 +1976,20 @@ static void execute(GameState& st, Action& a) {
             st.flag_update_routes = false;
             break;
         case AK::DestroyEmbassy: st.player(a.i0)->relation(pid).embassy_level = 0; break;
-        case AK::EstablishEmbassy: {
+        case AK::EstablishEmbassy: {   // the reference engine's step.rs EstablishEmbassy
             Player* p = st.player(pid);
             Player* o = st.player(a.i0);
-            p->currency -= R::embassy_cost(st, *p);
+            p->currency = std::max(0, p->currency - R::embassy_cost(st, *p));
             DiplomacyRelation& r = o->relation(p->id);
             r.embassy_level = 1;
             r.embassy_build_turn = st.current_turn;
-            for (int ti : st.area(o->start_tile, 1, true, true)) {
-                const Tile& t = st.tiles[ti];
-                if (!t.get_explored(p->id)) push(st, at(AK::Explore, p->id, t.xy()));
+            const XY c0 = o->start_tile;   // the eight tiles around the host's original capital, x outer, y inner
+            for (int x = c0.x - 1; x <= c0.x + 1; ++x) {
+                for (int y = c0.y - 1; y <= c0.y + 1; ++y) {
+                    const Tile* t = st.tile(x, y);
+                    if (!(x == c0.x && y == c0.y) && t != nullptr && !t->get_explored(p->id))
+                        push(st, at(AK::Explore, p->id, XY(x, y)));
+                }
             }
             break;
         }
@@ -1638,8 +2050,8 @@ static void execute(GameState& st, Action& a) {
         case AK::Attack: perform_attack(st, pid, a.a, a.b, a.i0); break;
         case AK::KillUnit: exec_kill_unit(st, a); break;
         case AK::Heal: exec_heal(st, a); break;
-        case AK::HealOthers:
-            for (int ti : R::heal_options(st, st.at(a.a), pid, false)) push(st, heal(pid, st.tiles[ti].xy(), 0));
+        case AK::HealOthers:   // the reference engine's step.rs MoveEffect::HealOthers: a Heal of fixed 40 on each option
+            for (int ti : R::heal_options(st, st.at(a.a), pid, false)) push(st, heal(pid, st.tiles[ti].xy(), 40));
             break;
         case AK::Promote: {
             Tile& t = st.at(a.a);
@@ -1668,8 +2080,19 @@ static void execute(GameState& st, Action& a) {
         }
         case AK::Build: exec_build(st, a); break;
         case AK::BuildRoad: st.at(a.a).has_road = true; break;
-        case AK::DestroyResource: st.at(a.a).resource = 0; break;
-        case AK::CreateResource: st.at(a.a).resource = a.i0; break;
+        case AK::DestroyResource: {   // the adjacency improvements around are re-levelled before it goes
+            Tile& t = st.at(a.a);
+            if (t.resource == 0) break;
+            check_surrounding_area(st, pid, t);
+            t.resource = 0;
+            break;
+        }
+        case AK::CreateResource: {
+            Tile& t = st.at(a.a);
+            t.resource = a.i0;
+            check_surrounding_area(st, pid, t);
+            break;
+        }
         case AK::DestroyImprovement: exec_destroy_improvement(st, a); break;
         case AK::Research: learn_tech(st, *st.player(pid), a.i0, a.i1, true); break;
         case AK::ExamineRuins: exec_examine_ruins(st, a); break;
@@ -1699,12 +2122,15 @@ static void execute(GameState& st, Action& a) {
         case AK::FreezeUnit: exec_freeze_unit(st, a); break;
         case AK::FreezeArea: exec_freeze_area(st, a); break;
         case AK::BreakIce: exec_break_ice(st, a); break;
-        case AK::BreakIceArea:
+        case AK::BreakIceArea: {   // the reference engine's polaris.rs break_ice_area: the centre included, from the far end
+            const auto area = st.area_sorted(a.a, a.i0, true, true);
+            if (area.empty()) break;
             push(st, update_city_connections(pid, {pid}));
             push(st, make(AK::UpdateRoutes, pid));
-            for (int ti : st.area(a.a, a.i0, true, false))
-                if (R::has_breakable_ice(st, st.tiles[ti], pid)) push(st, at(AK::BreakIce, pid, st.tiles[ti].xy()));
+            for (auto it = area.rbegin(); it != area.rend(); ++it)
+                if (R::has_breakable_ice(st, st.tiles[*it], pid)) push(st, at(AK::BreakIce, pid, st.tiles[*it].xy()));
             break;
+        }
         case AK::ExplodeUnit: exec_explode(st, a); break;
         case AK::Boost: {
             Tile& t = st.at(a.a);
@@ -1720,27 +2146,65 @@ static void execute(GameState& st, Action& a) {
                 t.imp.add_effect(ImprovementEffect::decomposing);
             break;
         }
-        case AK::ClearTileEffect: {
+        case AK::ClearTileEffect: {   // the reference engine's aquarion.rs clear_tile_effect
             Tile& t = st.at(a.a);
             t.remove_effect(a.i0);
             if (a.i0 == TileEffect::Algae) t.remove_effect(TileEffect::Foam);
-            if (a.i0 == TileEffect::Flooded) t.remove_effect(TileEffect::Swamped);
             push(st, update_city_connections(pid, {pid}));
             push(st, make(AK::UpdateRoutes, pid));
-            if (t.unit >= 0) st.units[t.unit].make_exhausted();
+            if (t.unit >= 0) make_exhausted(st, st.units[t.unit]);
             break;
         }
         case AK::Eat: exec_eat(st, a); break;
+        case AK::Infiltrate: exec_infiltrate(st, a); break;
+        case AK::InfiltrationReward: exec_infiltration_reward(st, a); break;
+        case AK::ChangeClimate: {   // the reference engine's polaris.rs change_climate
+            Player* p = st.player(pid);
+            if (p == nullptr) break;
+            Tile& t = st.at(a.a);
+            t.climate = a.i0;
+            t.skin = p->skin;
+            if (t.has_effect(TileEffect::Flooded) && p->skin == 17 && !t.has_effect(TileEffect::Swamped))
+                t.add_effect(TileEffect::Swamped);
+            break;
+        }
     }
 }
+
+// The player to move has a pending choice (a city reward or a peace reply).
+bool choice_pending(const GameState& st) {
+    const int pid = const_cast<GameState&>(st).current_player().id;
+    for (const auto& t : st.pending_triggers)
+        if (t.player_id == pid) return true;
+    return false;
+}
+
+// As the reference engine's step.rs submit, the stack stops while the player to move has a pending choice; what is left runs
+// after the answer, whose own actions go on top and run first.
+#ifdef PG_PROFILE   // development builds: time each action kind
+static int action_prof_id(AK k) {
+    static const char* const names[] = {"AK IncreaseCurrency", "AK IncreaseScore", "AK DecreaseScore", "AK GameOver", "AK Explore", "AK Meet", "AK IncreasePopulation", "AK DecreasePopulation", "AK CityLevelUp", "AK ModifyProduction", "AK CityRewardA", "AK ImprovementLevelUp", "AK ImprovementLevelDown", "AK RuleArea", "AK CaptureCity", "AK UpdateCityConnections", "AK ConnectCity", "AK ChangeCityConnection", "AK DisconnectCity", "AK UpdateRoutes", "AK RunDeferred", "AK DestroyEmbassy", "AK EstablishEmbassy", "AK PeaceTreaty", "AK PeaceRequestResponse", "AK BreakPeace", "AK ReceiveDiplomacyMessage", "AK Train", "AK Move", "AK Embark", "AK Disembark", "AK Attack", "AK KillUnit", "AK Heal", "AK HealOthers", "AK Promote", "AK Upgrade", "AK Convert", "AK DisbandUnit", "AK Reveal", "AK Hide", "AK Build", "AK BuildRoad", "AK DestroyResource", "AK CreateResource", "AK DestroyImprovement", "AK Research", "AK ExamineRuins", "AK ScoutMove", "AK StartTurn", "AK EndTurn", "AK WipePlayer", "AK PoisonUnit", "AK FloodTile", "AK FreezeTile", "AK FreezeUnit", "AK FreezeArea", "AK BreakIce", "AK BreakIceArea", "AK ExplodeUnit", "AK Boost", "AK BoostOthers", "AK Decompose", "AK ClearTileEffect", "AK Eat", "AK ChangeClimate", "AK Infiltrate", "AK InfiltrationReward"};
+    static const std::vector<int> ids = [] {
+        std::vector<int> v;
+        for (const char* n : names) v.push_back(prof_register(n));
+        return v;
+    }();
+    return ids[static_cast<int>(k)];
+}
+#endif
 
 void drain(GameState& st) {
     PG_PROF("A::drain");
     int n = 0;
-    while (!st.action_stack.empty()) {
+    while (!st.action_stack.empty() && !choice_pending(st)) {
         Action a = std::move(st.action_stack.back());
         st.action_stack.pop_back();
-        if (is_valid(st, a)) execute(st, a);
+        if (is_valid(st, a)) {
+#ifdef PG_PROFILE
+            ScopedTimer timer(action_prof_id(a.kind));
+#endif
+            execute(st, a);
+        }
         ++n;
         if (n > MAX_ACTIONS_PER_DRAIN) throw std::runtime_error("action stack did not settle");
     }

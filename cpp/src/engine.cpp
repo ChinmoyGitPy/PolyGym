@@ -50,8 +50,8 @@ void Engine::reset(uint32_t seed_low32) {
     settings.map_preset = spec_.map_preset;
     settings.map_width = spec_.map_width;
     settings.rules = GameRules::preset(spec_.game_mode);
-    st_ = create_game(tribes, static_cast<int32_t>(derive_seed(seed_low32, STREAM_MAP)),
-                      derive_seed(seed_low32, STREAM_GAME), settings);
+    // the reference engine's seeding (reset.rs): the same seed and tribes give its game
+    st_ = create_game_from_seed(tribes, static_cast<int32_t>(seed_low32), settings);
     st_.units.reserve(1024);
     started_ = true;
     for (int pid = 1; pid <= spec_.n_players; ++pid) {
@@ -87,9 +87,16 @@ const std::vector<uint8_t>& Engine::action_mask() {
         if (mask_.size() != static_cast<size_t>(codec_.n())) mask_.assign(codec_.n(), 0);
         for (const auto& lc : legal_) mask_[lc.first] = 0;   // clear only what the previous mask set
         legal_.clear();
+        legal_ids_.clear();
         if (!is_terminal()) {
             legal_ = codec_.legal(st);
-            for (const auto& lc : legal_) mask_[lc.first] = 1;
+            legal_ids_.reserve(legal_.size());
+            for (const auto& lc : legal_) {
+                mask_[lc.first] = 1;
+                legal_ids_.push_back(lc.first);
+            }
+            std::sort(legal_ids_.begin(), legal_ids_.end());
+            legal_ids_.erase(std::unique(legal_ids_.begin(), legal_ids_.end()), legal_ids_.end());
         }
         mask_valid_ = true;
     }
@@ -99,12 +106,12 @@ const std::vector<uint8_t>& Engine::action_mask() {
 std::vector<int64_t> Engine::legal_actions() {
     PG_PROF("Engine::legal_actions");
     action_mask();
-    std::vector<int64_t> out;
-    out.reserve(legal_.size());
-    for (const auto& lc : legal_) out.push_back(lc.first);
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
-    return out;
+    return legal_ids_;
+}
+
+const std::vector<int64_t>& Engine::legal_actions_ref() {
+    action_mask();
+    return legal_ids_;
 }
 
 Command Engine::decode(int action) { return codec_.decode(action, state()); }
@@ -127,11 +134,12 @@ void Engine::run_nature() {
 void Engine::step_command(const Command& cmd) {
     PG_PROF("Engine::step_command");
     std::string err;
-    if (!C::is_valid(st_, cmd, &err)) throw InvalidCommandError(err);
+    std::vector<XY> move_path;
+    if (!C::is_valid(st_, cmd, &err, &move_path)) throw InvalidCommandError(err);
     st_.command_count += 1;
     st_.current_command += 1;
-    A::push(st_, A::run_deferred(cmd.pid));
-    C::execute(st_, cmd);
+    A::push(st_, A::run_deferred(cmd.pid));   // only queued: the state the path was found on is unchanged
+    C::execute(st_, cmd, cmd.type == CommandType::Move ? &move_path : nullptr);
     A::drain(st_);
     notify(cmd);
     run_nature();
@@ -265,12 +273,21 @@ template <class V, class Vec, class F> void visit_vec(V& v, Vec& vec, F f, bool 
     for (auto& x : vec) f(x);
 }
 
-constexpr uint32_t SNAPSHOT_MAGIC = 0x50474331;   // "PGC1"
+// An action left on the stack by a pending choice (it runs after the answer).
+template <class V> void visit_action(V& v, Action& a, bool reading) {
+    uint8_t kind = static_cast<uint8_t>(a.kind);
+    v(kind);
+    if (reading) a.kind = static_cast<AK>(kind);
+    v(a.pid); visit_xy(v, a.a); visit_xy(v, a.b); v(a.i0); v(a.i1); v(a.i2); v(a.f0); v(a.f1);
+    visit_vec(v, a.path, [&](XY& p) { visit_xy(v, p); }, reading);
+    visit_vec(v, a.ids, [&](int32_t& x) { v(x); }, reading);
+}
+
+constexpr uint32_t SNAPSHOT_MAGIC = 0x50474332;   // "PGC2": with the paused action stack
 }  // namespace
 
 std::string Engine::save() const {
     if (!started_) throw std::runtime_error("call reset(seed) first");
-    if (!st_.action_stack.empty()) throw std::runtime_error("cannot snapshot while actions are pending");
     Writer w;
     GameState& st = const_cast<GameState&>(st_);
     uint32_t magic = SNAPSHOT_MAGIC;
@@ -287,6 +304,7 @@ std::string Engine::save() const {
         w(t.player_id); w(t.type); visit_xy(w, t.coordinates); w(t.opponent_id);
     }, false);
     w(st.flag_update_routes); w(st.winner_id); w(st.has_winner);
+    visit_vec(w, st.action_stack, [&](Action& a) { visit_action(w, a, false); }, false);
     std::vector<int> tribes = tribes_;
     visit_vec(w, tribes, [&](int& t) { w(t); }, false);
     return w.out;
@@ -297,7 +315,7 @@ void Engine::load(const std::string& blob) {
     GameState st;
     uint32_t magic = 0;
     r(magic);
-    if (magic != SNAPSHOT_MAGIC) throw std::runtime_error("not a C++ engine snapshot");
+    if (magic != SNAPSHOT_MAGIC) throw std::runtime_error("not a C++ engine snapshot of this version");
     r(st.version); r(st.seed); r(st.random_hash.seed); r(st.current_turn); r(st.current_player_index);
     r(st.current_unit_id); r(st.state);
     visit_settings(r, st.settings);
@@ -310,6 +328,7 @@ void Engine::load(const std::string& blob) {
         r(t.player_id); r(t.type); visit_xy(r, t.coordinates); r(t.opponent_id);
     }, true);
     r(st.flag_update_routes); r(st.winner_id); r(st.has_winner);
+    visit_vec(r, st.action_stack, [&](Action& a) { visit_action(r, a, true); }, true);
     std::vector<int> tribes;
     visit_vec(r, tribes, [&](int& t) { r(t); }, true);
     st.reindex_players();

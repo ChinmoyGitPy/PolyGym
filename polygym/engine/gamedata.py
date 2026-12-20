@@ -18,8 +18,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 # assembly. Five units list it explicitly (all water + ocean + wetland). For the rest we derive it from the
 # `land` / `water` abilities. Movement is still gated by GetUnlockedMovements (tech), so this only decides
 # which terrain family a unit belongs to.
-LAND_TERRAIN = (Terrain.Field, Terrain.Forest, Terrain.Mountain, Terrain.Ice, Terrain.Wetland, Terrain.Mangrove)
-WATER_TERRAIN = (Terrain.Water, Terrain.Ocean)
 
 
 @dataclass
@@ -68,8 +66,10 @@ class UnitData:
         return UnitAbility.Swim not in self.abilities
 
     @property
-    def is_water_bound(self) -> bool:        # IsWaterBound 0x027ef68c: Swim && !Carry && movementTerrain
-        return self.has(UnitAbility.Swim) and not self.has(UnitAbility.Carry) and len(self.movement_terrain) > 0
+    def is_water_bound(self) -> bool:
+        """A swimmer that carries or has its own movementTerrain list: a flooded tile ends its move
+        (the reference engine's movement.rs `water_bound`)."""
+        return self.has(UnitAbility.Swim) and (self.has(UnitAbility.Carry) or len(self.movement_terrain) > 0)
 
     @property
     def sight_range(self) -> int:            # GetSightRange 0x027ef558
@@ -198,14 +198,9 @@ class GameLogicData:
         for k, v in raw["unitData"].items():
             u = UnitType(v["idx"])
             abilities = tuple(by_lower_name(UnitAbility, x) for x in v.get("unitAbilities", []))
-            if "movementTerrain" in v:
-                mt = tuple(_terrain(x) for x in v["movementTerrain"])
-            else:
-                mt = ()
-                if UnitAbility.Land in abilities:
-                    mt += LAND_TERRAIN
-                if UnitAbility.Water in abilities:
-                    mt += WATER_TERRAIN
+            # only the data's own list: a unit without one may enter every terrain its owner has unlocked
+            # (the reference engine's movement.rs profile_with)
+            mt = tuple(_terrain(x) for x in v.get("movementTerrain", []))
             self.units[u] = UnitData(
                 type=u, hidden=v.get("hidden", False), cost=v.get("cost", 0), health=v.get("health", 0),
                 defence=v.get("defence", 0), movement=v.get("movement", 0), range=v.get("range", 0),

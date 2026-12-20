@@ -42,7 +42,6 @@ bool has_war_with(const GameState& st, const Player* p, const Player* o);
 bool has_active_peace_treaty(const GameState& st, const Unit& unit, const Player* player);
 int embassy_level(const Player& host, int visitor_id);
 bool has_active_embassy_with(const GameState& st, const Player& visitor, const Player& host);
-int embassy_count(const Player& p);
 int embassy_cost(const GameState& st, const Player& p);
 int income_from_embassy(const GameState& st, const Player* host, const Player* visitor);
 bool is_alive(const GameState& st, const Player& p);
@@ -79,6 +78,9 @@ bool can_defender_retaliate(GameState& st, const Unit& attacker, const Unit& def
 BattleResults battle_results(GameState& st, const Unit& attacker, const Unit& defender, bool account_for_peace = true,
                              bool simple_data = false, bool need_move = true);
 bool is_resource_visible(const GameState& st, const Player& player, int resource);
+// the reference engine's infiltrate.rs visible_resource: the resource player `pid` sees on the tile; 0 on a tile it has not
+// explored, with an improvement, without a resource, or of a kind its technology does not reveal.
+int visible_resource(const GameState& st, int pid, const Tile& tile);
 int get_resource(const GameState& st, const Tile& tile, int pid);   // 0 = None
 bool is_connected(const Tile& tile);
 bool can_be_accessed_by_player(const GameState& st, const Tile& tile, const Player& player);
@@ -111,7 +113,8 @@ int movement_cost(GameState& st, const Tile& to_tile, const Tile& from_tile, con
 bool is_tile_accessible(GameState& st, const Tile& tile, const Tile* origin, const PathSettings& s);
 bool is_allowed_to_finish(GameState& st, const Tile& tile, const PathSettings& s);
 // max_cost < 0: GetMovement(unit).
-std::vector<XY> move_options(GameState& st, const Unit& unit, int max_cost = -1);
+// `pops_out`, when given, receives how many tiles the search dequeued (the legal-move generator uses it).
+std::vector<XY> move_options(GameState& st, const Unit& unit, int max_cost = -1, int* pops_out = nullptr);
 // PathFinder.GetPath: true and the path (start included) in *out, or false (None).
 bool get_path(GameState& st, XY start, XY dest, int max_moves, const PathSettings& s, std::vector<XY>* out);
 bool get_path(GameState& st, XY start, XY dest, int max_moves, const Unit& unit, std::vector<XY>* out);

@@ -123,32 +123,29 @@ class AttackCommand(Command):
         if atk.has(UnitAbility.Consumed):
             A.push(state, A.KillUnitAction(pid, self.origin))
         if atk.has(UnitAbility.Infiltrate) or (atk.passenger is not None and atk.passenger.has(UnitAbility.Infiltrate)):
+            # the reference engine's attack.rs attack_command: the Infiltrate action, then the attack's diplomacy on top of it
+            A.push(state, A.InfiltrateAction(pid, self.origin, self.target))
             atk.attacked = True
             atk.moved = True
             A.modify_relations_from_attack(state, player, ttile.owner)
-            infiltrate(state, pid, self.origin, self.target, atk)
             return
-        if dfd is not None and R.has_active_peace_treaty(state, dfd, player):
-            atk.attacked = True
-            atk.moved = True
+        # the reference engine's attack.rs attack_command: only a defender not at peace (nor the attacker's own) is fought,
+        # with the attack's diplomacy; otherwise (an empty or peaceful drenched tile) the attack still runs with no
+        # damage, so a Drench still floods the tile, and the kill flag stays set as the engine leaves it
+        dealt, back, advance, reset, kill = 0, 0, False, False, True
+        fought = dfd is not None and not R.has_active_peace_treaty(state, dfd, player)
+        if fought:
             A.modify_relations_from_attack(state, player, dfd.owner)
-            return
-        if dfd is None:                                   # Drench on an empty floodable tile
-            atk.moved = not atk.has(UnitAbility.Escape)
-            atk.attacked = True
-            A.push(state, A.AttackAction(pid, self.origin, self.target, 0))
-            return
-        A.modify_relations_from_attack(state, player, dfd.owner)
-        res = R.battle_results(state, atk, dfd, True, False)
-        kill = dfd is not None and res.attack_damage >= dfd.health
-        if atk.has(UnitAbility.Convert) and dfd is not None and not kill and dfd.owner != NATURE_PLAYER_ID:
-            A.push(state, A.ConvertAction(pid, self.origin, self.target))
-            if res.reset_pacifist:
-                A.reset_pacifist(state, player)
-            return
+            res = R.battle_results(state, atk, dfd, True, False)
+            dealt, back, advance = res.attack_damage, res.retaliation_damage, res.move_to_defeated_tile
+            reset = res.reset_pacifist
+            kill = dealt >= dfd.health
+            if atk.has(UnitAbility.Convert) and not kill and dfd.owner != NATURE_PLAYER_ID:
+                # the Convert goes first, then the rest of the attack (the hit runs first)
+                A.push(state, A.ConvertAction(pid, self.origin, self.target))
         atk.moved = not atk.has(UnitAbility.Escape)
         if atk.has(UnitAbility.Skate) and atk.has(UnitAbility.Escape):
-            t = ttile if res.move_to_defeated_tile else state.tile(self.origin)
+            t = ttile if advance else state.tile(self.origin)
             atk.moved = t.terrain != Terrain.Ice
         if atk.has_effect(UnitEffect.DoubleReady):
             atk.remove_effect(UnitEffect.DoubleReady)
@@ -156,30 +153,31 @@ class AttackCommand(Command):
         else:
             atk.attacked = True
         if kill and atk.has(UnitAbility.Persist):
-            others = R.attack_options_at(state, pid, self.target if res.move_to_defeated_tile else self.origin,
-                                         atk.data.range, atk.data.range >= atk.data.sight_range, atk)
+            # Persist: another target in range from where the unit ends up keeps it able to attack (hidden tiles
+            # count when its range is within its sight)
+            others = R.attack_options_at(state, pid, self.target if advance else self.origin,
+                                         atk.data.range, atk.data.range <= atk.data.sight_range, atk)
             if any(o != self.target for o in others):
                 atk.attacked = False
         # Push order from AttackCommand.ExecuteDefault: Eat, then retaliation XOR kill-advance (or the Freeze
         # action), then splash, then the primary attack, then Reveal (LIFO runs them in reverse).
-        if kill and atk.has(UnitAbility.Eat) and dfd.owner != NATURE_PLAYER_ID:
+        if fought and kill and atk.has(UnitAbility.Eat) and dfd.owner != NATURE_PLAYER_ID:
             tail = atk
             while tail.has_follower and state.find_unit(tail.follower) is not None:
                 tail = state.find_unit(tail.follower)
             A.push(state, A.EatAction(pid, tail.id))
         if atk.has(UnitAbility.Freeze):
-            A.push(state, A.FreezeUnitAction(pid, self.origin, self.target, res.attack_damage))
+            A.push(state, A.FreezeUnitAction(pid, self.origin, self.target, dealt))
             if atk.has_effect(UnitEffect.Invisible):
                 A.push(state, A.RevealAction(pid, self.origin))
-            if res.reset_pacifist:
+            if reset:
                 A.reset_pacifist(state, player)
             return
-        if True:
-            if res.move_to_defeated_tile:
-                A.push(state, A.MoveAction(pid, atk.id, [self.origin, self.target], MoveReason.Attack))
-            elif res.retaliation_damage >= 1:
-                A.push(state, A.AttackAction(dfd.owner, self.target, self.origin, res.retaliation_damage))
-        if atk.has(UnitAbility.Splash):
+        if advance:
+            A.push(state, A.MoveAction(pid, atk.id, [self.origin, self.target], MoveReason.Attack))
+        elif back >= 1:
+            A.push(state, A.AttackAction(dfd.owner, self.target, self.origin, back))
+        if atk.has(UnitAbility.Splash) and atk.data.range > 1:
             for t in state.area(self.target, 1, True, False):
                 if t.unit is None or R.has_active_peace_treaty(state, t.unit, player):
                     continue
@@ -188,44 +186,11 @@ class AttackCommand(Command):
                     continue
                 sr = R.battle_results(state, atk, t.unit, True, True)
                 A.push(state, A.AttackAction(pid, self.origin, t.coordinates, sr.floored_half_attack_damage()))
-        A.push(state, A.AttackAction(pid, self.origin, self.target, res.attack_damage, res.move_to_defeated_tile))
+        A.push(state, A.AttackAction(pid, self.origin, self.target, dealt, advance))
         if atk.has_effect(UnitEffect.Invisible):
             A.push(state, A.RevealAction(pid, self.origin))
-        if res.reset_pacifist:
+        if reset:
             A.reset_pacifist(state, player)
-
-
-def infiltrate(state, pid, origin, target, atk):
-    """InfiltrateAction + InfiltrationRewardAction (spec 11 §10), Rebellion reward."""
-    A.push(state, A.KillUnitAction(pid, origin))
-    C = state.tile(target)
-    player = state.player(pid)
-    A.push(state, A.IncreaseCurrencyAction(pid, R.raw_production(state, C)))
-    if ImprovementEffect.robbed not in C.improvement.effects:
-        C.improvement.effects.append(ImprovementEffect.robbed)
-    dagger = DATA.unit_override(UnitType.Dagger, player.tribe)
-    cands = [t for t in state.area(target, C.improvement.border_size, True, False)
-             if t.ruling_city == target and t.unit is None and t.is_land]
-    if C.unit is None:
-        cands.append(C)
-    cands.sort(key=lambda t: -_infiltration_score(state, t, player))
-    n = min(C.improvement.level, 5, len(cands))
-    for t in reversed(cands[:n]):
-        A.push(state, A.TrainAction(pid, dagger, t.coordinates, 0, target))
-
-
-def _infiltration_score(state, t, player):
-    h = state.random_hash.get_hash(t.x, t.y, state.current_turn)
-    s = float(state.random_hash.range_float(0.0, 0.1, h))
-    if t.is_city:
-        s += 2.0
-    if t.is_water:
-        s -= 0.1
-    if t.resource is not None:
-        s += 0.5
-    if DATA.terrain_defence_bonus(player, t.terrain) > 1:
-        s += 1.0
-    return s
 
 
 @dataclass
@@ -336,7 +301,7 @@ class CaptureCommand(Command):
         """CaptureCommand.ExecuteDefault 0x02795830."""
         tile = state.tile(self.coords)
         u = tile.unit
-        u.make_exhausted()
+        A.make_exhausted(state, u)
         A.push(state, A.UpdateCityConnectionsAction(self.player_id, [self.player_id, tile.owner]))
         A.push(state, A.UpdateRoutesAction(self.player_id))
         A.push(state, A.CaptureCityAction(self.player_id, self.coords))
@@ -457,24 +422,29 @@ def ruins_reward(state, pid, tile) -> RuinsReward:
         j = state.random_hash.range_int(i, n, tile.x, tile.y, i)
         rewards[i], rewards[j] = rewards[j], rewards[i]
     for r in rewards:
-        if r == RuinsReward.Resources:
+        if ruins_reward_valid(state, player, tile, r):
             return r
-        if r == RuinsReward.PopulationGrowth:
-            return r
-        if r == RuinsReward.Swordsman:
-            if not tile.is_water and any(o.id not in (pid, NATURE_PLAYER_ID) and R.is_alive(state, o)
-                                         for o in state.players):
-                return r
-        elif r == RuinsReward.Battleship:
-            if tile.is_water and Terrain.Water in DATA.unlocked_movements(player):
-                return r
-        elif r == RuinsReward.Explorer:
-            if any(not t.get_explored(pid) for t in state.area(tile.coordinates, 2, True, False)):
-                return r
-        elif r == RuinsReward.FreeTech:
-            if DATA.unlockable_tech(player):
-                return r
     return RuinsReward.Resources
+
+
+def ruins_reward_valid(state, player, tile, reward) -> bool:
+    """Whether a ruin's reward may be given (the reference engine's ruins.rs select_reward): the Swordsman on land while any
+    other player, Nature included, lives; the Battleship on water to a player who moves on Ocean; the Explorer with
+    a neighbour the player can move on (or a bridge) and an unexplored tile within two; a free tech while one is
+    left to learn."""
+    pid = player.id
+    if reward == RuinsReward.Swordsman:
+        return not tile.is_water and any(o.id != pid and R.is_alive(state, o) for o in state.players)
+    if reward == RuinsReward.Battleship:
+        return tile.is_water and Terrain.Ocean in DATA.unlocked_movements(player)
+    if reward == RuinsReward.Explorer:
+        moves = DATA.unlocked_movements(player)
+        passable = any(n.terrain in moves or (n.improvement is not None and n.improvement.data.has(ImprovementAbility.Bridge))
+                       for n in state.area(tile.coordinates, 1, True, False))
+        return passable and any(not t.get_explored(pid) for t in state.area(tile.coordinates, 2, True, False))
+    if reward == RuinsReward.FreeTech:
+        return bool(DATA.unlockable_tech(player))
+    return True
 
 
 @dataclass
@@ -495,6 +465,9 @@ class ExamineRuinsCommand(Command):
     def execute(self, state):
         reward = ruins_reward(state, self.player_id, state.tile(self.coords))
         A.push(state, A.ExamineRuinsAction(self.player_id, self.coords, reward))
+        u = state.tile(self.coords).unit           # the reference engine's ruins.rs: an invisible examiner is revealed first
+        if u is not None and u.has_effect(UnitEffect.Invisible):
+            A.push(state, A.RevealAction(self.player_id, self.coords))
 
 
 @dataclass
@@ -515,6 +488,11 @@ class UpgradeCommand(Command):
         target = DATA.units[self.unit_type]
         if p.currency < target.cost:
             return False, "cannot afford"
+        if u.has(UnitAbility.Grow):                     # it grows by itself (the reference engine's menu.rs)
+            return False, "a growing unit"
+        owner = state.tile(self.coords).owner          # own or a peaceful player's territory (menu.rs)
+        if owner != self.player_id and not R.has_peace_with(p, owner):
+            return False, "not in own or peaceful territory"
         if target.upgrades_from != u.type:
             return False, "not an upgrade of this unit"
         if self.unit_type not in DATA.unlocked_upgrades_for_unit(p, state, u.type):
@@ -704,7 +682,11 @@ class EstablishEmbassyCommand(Command):
         return True, ""
 
     def execute(self, state):
+        # the reference engine's step.rs: the embassy, then the host's Meet with the builder on top (it runs first)
         A.push(state, A.EstablishEmbassyAction(self.player_id, self.opponent_id))
+        o = state.player(self.opponent_id)
+        if o is not None:
+            A.push(state, A.MeetAction(self.opponent_id, self.player_id, o.start_tile))
 
 
 @dataclass

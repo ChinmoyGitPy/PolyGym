@@ -46,8 +46,10 @@ struct UnitData {
     bool is_vehicle() const { return has(UnitAbility::Carry); }
     bool is_aquatic() const { return has(UnitAbility::Swim); }
     bool is_land_bound() const { return !has(UnitAbility::Swim); }
+    // a swimmer that carries or has its own movementTerrain list: a flooded tile ends its move
+    // (the reference engine's movement.rs `water_bound`)
     bool is_water_bound() const {
-        return has(UnitAbility::Swim) && !has(UnitAbility::Carry) && !movement_terrain.empty();
+        return has(UnitAbility::Swim) && (has(UnitAbility::Carry) || !movement_terrain.empty());
     }
     int sight_range() const { return has(UnitAbility::Scout) ? 2 : 1; }
 };

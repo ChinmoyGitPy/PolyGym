@@ -270,10 +270,10 @@ def battle_damage(atk, atk_hp, atk_max_hp, defence, def_hp, def_max_hp, def_bonu
 
 def tech_price(tier: int, cities: int, literacy: bool) -> int:
     """GameLogicData.GetTechPrice (0x0280a094): float (tier+4) + (cities-1)*tier,
-    times 0.6666667f with Literacy, then CeilToInt."""
+    times 0.66666f (bits 0x3f2aaa3b, the reference engine's menu.rs) with Literacy, then CeilToInt."""
     p = F32(F32(tier + 4) + F32((cities - 1) * tier))
     if literacy:
-        p = F32(p * F32(0.6666667))
+        p = F32(p * F32(0.66666))
     return int(np.ceil(np.float64(p)))
 
 

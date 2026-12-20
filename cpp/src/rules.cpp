@@ -190,6 +190,15 @@ const std::vector<int>& unlockable_tech(const Player& p) { return tech_cache(p).
 
 std::vector<int> unlocked_upgrades_for_unit(GameState& st, const Player& p, int base) {
     std::vector<int> out;
+    // most unit types have no upgrade at all: answer those without listing the unlocked units
+    static const std::vector<uint8_t> upgradable = [] {
+        std::vector<uint8_t> v(UnitType::kCount, 0);
+        for (int u = 0; u < UnitType::kCount; ++u)
+            if (DATA.units[u].valid && DATA.units[u].upgrades_from >= 0 && DATA.units[u].upgrades_from < UnitType::kCount)
+                v[DATA.units[u].upgrades_from] = 1;
+        return v;
+    }();
+    if (base < 0 || base >= UnitType::kCount || !upgradable[base]) return out;
     for (int u : unlocked_units(st, p, true))
         if (DATA.units[u].upgrades_from == base) out.push_back(u);
     return out;
@@ -243,14 +252,13 @@ bool has_active_embassy_with(const GameState& st, const Player& visitor, const P
     return embassy_level(host, visitor.id) >= 1 && !has_war_with(st, &visitor, &host);
 }
 
-int embassy_count(const Player& p) {
+// 4 + 2 for each player in whose capital `p` already has an embassy (the reference engine's step.rs embassy_cost).
+int embassy_cost(const GameState& st, const Player& p) {
     int n = 0;
-    for (const auto& r : p.relations)
-        if (r.embassy_level > 0) ++n;
-    return n;
+    for (const auto& host : st.players)
+        if (embassy_level(host, p.id) > 0) ++n;
+    return 4 + 2 * n;
 }
-
-int embassy_cost(const GameState&, const Player& p) { return 4 + 2 * embassy_count(p); }
 
 int income_from_embassy(const GameState& st, const Player* host, const Player* visitor) {
     if (host == nullptr || visitor == nullptr || host->id == visitor->id) return 0;
@@ -357,10 +365,20 @@ std::vector<int> allowed_terrain(const GameState& st, const Unit& unit) {
         for (int t = 1; t < 9; ++t) out.push_back(t);
         return out;
     }
+    // the reference engine's movement.rs profile_with: the owner's unlocked movements when the unit's data names no
+    // movementTerrain (boats and amphibious units included), its own list with Navigate, or its own list limited
+    // to the unlocked ones; a swimmer adds Water.
     const Player* p = st.player(unit.owner);
-    bool navigate = unit.has(UnitAbility::Navigate);
-    for (int t : unit.data().movement_terrain)
-        if (navigate || (p != nullptr && movement_unlocked(*p, t))) out.push_back(t);
+    const auto& own = unit.data().movement_terrain;
+    if (own.empty()) {
+        if (p != nullptr)
+            for (int t : tech_cache(*p).movements)
+                if (!contains(out, t)) out.push_back(t);
+    } else {
+        bool navigate = unit.has(UnitAbility::Navigate);
+        for (int t : own)
+            if (navigate || (p != nullptr && movement_unlocked(*p, t))) out.push_back(t);
+    }
     if (unit.has(UnitAbility::Swim) && !contains(out, Terrain::Water)) out.push_back(Terrain::Water);
     return out;
 }
@@ -417,6 +435,14 @@ BattleResults battle_results(GameState& st, const Unit& attacker, const Unit& de
     return res;
 }
 
+int visible_resource(const GameState& st, int pid, const Tile& tile) {
+    if ((pid != NATURE_PLAYER_ID && !tile.get_explored(pid)) || tile.has_imp) return 0;
+    const int r = tile.resource;
+    const Player* p = st.player(pid);
+    if (r == 0 || p == nullptr || !is_resource_visible(st, *p, r)) return 0;
+    return r;
+}
+
 bool is_resource_visible(const GameState&, const Player& player, int resource) {
     if (resource <= 0 || resource >= 32) return false;
     return (tech_cache(player).resource_visible >> resource) & 1u;
@@ -457,14 +483,18 @@ std::vector<XY> attack_options_at(GameState& st, int player_id, XY pos, int rng,
     for (int ti : area) {
         const Tile& t = st.tiles[ti];
         if (!t.get_explored(player_id) && !include_hidden_tiles) continue;
+        // the reference engine's attack.rs options_at: an infiltrator targets other players' cities, not at peace, not
+        // captured or robbed, and not in cool-down unless diplomacy is ignored
         if (infiltrate) {
             if (t.is_city() && t.owner != player_id && t.owner != 0 && !has_peace_with(player, t.owner) &&
-                !is_being_captured(st, t) && !t.imp.has_effect(ImprovementEffect::robbed))
+                !is_being_captured(st, t) && !t.imp.has_effect(ImprovementEffect::robbed) &&
+                (ignore_diplomacy || !in_cooldown_with(player, t.owner)))
                 out.push_back(t.xy());
             continue;
         }
-        if (drench) {
-            if (is_floodable(t)) out.push_back(t.xy());
+        // Drench adds a floodable tile; any other tile still offers its enemy unit
+        if (drench && is_floodable(t)) {
+            out.push_back(t.xy());
             continue;
         }
         Unit* target = visible_unit(st, t, player_id);
@@ -518,12 +548,14 @@ int will_unit_embark(const GameState& st, const Unit& unit, const Tile& target) 
     const Player* player = st.player(unit.owner);
     const UnitData& d = unit.data();
     if (!d.is_aquatic() && !unit.has(UnitAbility::Fly) && !unit.has_follower() && !unit.has_leader()) {
-        if ((target.is_water() || target.is_wetland()) && has_embark_improvement(target) && player != nullptr &&
+        // the reference engine's step.rs move_action: a land unit embarks on a wet or water tile with an embark improvement on
+        // its own or a peaceful player's tile; a carrier lands on a city or dry land (Field, Mountain, Forest, Ice)
+        if ((target.is_water() || target.is_wet()) && has_embark_improvement(target) && player != nullptr &&
             can_player_embark(*player) &&
-            (target.imp.owner == unit.owner || has_peace_with(player, target.imp.owner)))
+            (target.owner == unit.owner || (target.owner != 0 && has_peace_with(player, target.owner))))
             return 1;
     }
-    if (d.is_vehicle() && (target.is_city() || (target.is_land() && !target.is_wetland()))) return 2;
+    if (d.is_vehicle() && (target.is_city() || (target.is_dry_land_terrain() && !target.is_wet()))) return 2;
     return 0;
 }
 
@@ -598,22 +630,46 @@ bool is_tile_accessible(GameState& st, const Tile& tile, const Tile* origin, con
     }
     if (s.unit != nullptr && s.unit->has(UnitAbility::Fly)) return true;
     if (tile.has_imp && tile.imp.data().has(ImprovementAbility::Bridge)) {
-        if (tile.imp.type != ImprovementType::Bridge || tile.matches_terrain(s.allowed_terrain)) return true;
-        int dx = tile.x - origin->x, dy = tile.y - origin->y;
-        return tile.bridge_horizontal ? (dy == 0) : (dx == 0);
+        if (tile.imp.type != ImprovementType::Bridge || contains(s.allowed_terrain, int(tile.terrain)) ||
+            origin == nullptr)
+            return true;
+        // the reference engine's movement.rs / routes.rs accessible: the bridge's axes come from its anchors (the neighbours
+        // that are not Water or Ocean) when it is crossed; land north and south refuses a step from the west or
+        // east, else land west and east refuses one from the north or south. Diagonal steps pass.
+        auto anchor = [&](int dx, int dy) {
+            const Tile* n = st.tile(tile.x + dx, tile.y + dy);
+            return n != nullptr && n->terrain != Terrain::Water && n->terrain != Terrain::Ocean;
+        };
+        bool north_south = anchor(0, -1) && anchor(0, 1);
+        bool west_east = !north_south && anchor(-1, 0) && anchor(1, 0);
+        int dx = origin->x - tile.x, dy = origin->y - tile.y;
+        return !((north_south && dy == 0 && dx != 0) || (west_east && dx == 0 && dy != 0));
     }
-    if (!tile.is_water()) return tile.is_city() || tile.matches_terrain(s.allowed_terrain);
-    if (contains(s.allowed_terrain, Terrain::Wetland) && tile.is_wetland()) return true;
-    if (s.port_required_for_water && (origin == nullptr || !origin->is_water())) {
-        const Unit* u = s.unit;
-        if (!has_embark_improvement(tile)) return false;
-        int imp_owner = tile.imp.owner;
-        if (imp_owner != me && !has_peace_with(s.player, imp_owner)) return false;
-        if (s.player == nullptr || !can_player_embark(*s.player)) return false;
-        if (u != nullptr && (u->has_follower() || u->has_leader())) return false;
-        return true;
+    // the reference engine's movement.rs accessible: a wet tile (Flooded or Algae, forest included) takes a Wetland mover
+    const bool wet = contains(s.allowed_terrain, Terrain::Wetland) && tile.is_wet();
+    if (!tile.is_water()) return tile.is_city() || contains(s.allowed_terrain, tile.terrain) || wet;
+    if (wet) return true;
+    if (s.port_required_for_water) {
+        // the reference engine: a unit needs a port for every step onto water (movement.rs accessible), the router only for
+        // a step from dry land (routes.rs accessible); the port's tile is the mover's or a peaceful player's
+        bool needs_port;
+        if (s.unit != nullptr) {
+            needs_port = true;
+        } else {
+            needs_port = origin == nullptr ||
+                         ((origin->terrain == Terrain::Field || origin->terrain == Terrain::Mountain ||
+                           origin->terrain == Terrain::Forest || origin->terrain == Terrain::Ice) &&
+                          !origin->is_wet());
+        }
+        if (needs_port) {
+            const Unit* u = s.unit;
+            if (!has_embark_improvement(tile)) return false;
+            if (tile.owner != me && !has_peace_with(s.player, tile.owner)) return false;
+            if (s.player == nullptr || !can_player_embark(*s.player)) return false;
+            if (u != nullptr && (u->has_follower() || u->has_leader())) return false;
+        }
     }
-    return tile.matches_terrain(s.allowed_terrain);
+    return tile.is_city() || contains(s.allowed_terrain, tile.terrain) || wet;
 }
 
 bool is_allowed_to_finish(GameState& st, const Tile& tile, const PathSettings& s) {
@@ -657,7 +713,7 @@ struct SearchScratch {
 thread_local SearchScratch g_scratch;
 }  // namespace
 
-std::vector<XY> move_options(GameState& st, const Unit& unit, int max_cost) {
+std::vector<XY> move_options(GameState& st, const Unit& unit, int max_cost, int* pops_out) {
     PG_PROF("R::move_options");
     std::vector<XY> out;
     if (unit.has_leader()) return out;
@@ -706,6 +762,7 @@ std::vector<XY> move_options(GameState& st, const Unit& unit, int max_cost) {
             }
         }
     }
+    if (pops_out != nullptr) *pops_out = pops;
     return out;
 }
 
@@ -795,14 +852,15 @@ bool get_path(GameState& st, XY start, XY dest, int max_moves, const Unit& unit,
 // =================================================================================================
 // Economy: work, improvement levels, scores (spec 05 §3, §6)
 // =================================================================================================
+// 0 on a tile no player owns; a starving city's score is clamped at 0 (the reference engine's economy.rs improvement_score).
 int improvement_score(const GameState& st, const Tile& tile) {
-    if (!tile.has_imp) return 0;
+    if (!tile.has_imp || tile.owner == 0 || tile.owner == NATURE_PLAYER_ID) return 0;
     const Improvement& imp = tile.imp;
     const ImprovementData& data = imp.data();
     int s;
     if (imp.type == ImprovementType::City) {
         s = CITY_LEVEL_SCORE * imp.level + CITY_LEVEL_SCORE + imp.xp * CITY_XP_SCORE + imp.base_score;
-        if (st.version >= 115 && imp.xp < 0) s += imp.xp * CITY_STARVATION_PENALTY;
+        if (st.version >= 115 && imp.xp < 0) s = std::max(0, s + imp.xp * CITY_STARVATION_PENALTY);
     } else {
         s = imp.base_score;
     }
@@ -865,28 +923,31 @@ int adjacency_bonus(const GameState& st, const Tile& tile, const ImprovementData
     return total;
 }
 
+// the reference engine's polaris.rs ice_bank_level: the tiles that are ice, or land (not water) of the Polaris climate.
 int count_ice_tiles(const GameState& st) {
     int n = 0;
     for (const auto& t : st.tiles)
-        if (t.terrain == Terrain::Ice) ++n;
+        if (t.terrain == Terrain::Ice ||
+            (t.terrain != Terrain::Water && t.terrain != Terrain::Ocean && t.climate == TribeType::Polaris))
+            ++n;
     return n;
 }
 
+// As the reference engine's economy.rs level_for: a Lighthouse's level is its explorers + 1, a patina improvement's its
+// age / growth rate, an adjacency improvement's its adjacency bonus; then capped by maxLevel (+1 for a Fungi whose
+// owner has Microbes) when maxLevel > 0.
 int calculate_improvement_level(const GameState& st, const Tile& tile) {
     const Improvement& imp = tile.imp;
     const ImprovementData& data = imp.data();
-    const Player* owner = st.player(tile.owner);
-    if (imp.type == ImprovementType::City) return imp.level;
-    if (imp.type == ImprovementType::LightHouse) return tile.explorer_count() + 1;
     if (imp.type == ImprovementType::IceBank) return std::min(count_ice_tiles(st) / 20, data.max_level);
+    int64_t level = imp.type == ImprovementType::LightHouse ? tile.explorer_count() + 1 : imp.level;
     if (data.has(ImprovementAbility::Patina)) {
-        if (data.growth_rate <= 0) return 0;
-        return static_cast<int>(std::min<int64_t>(floordiv(st.current_turn - imp.founded, data.growth_rate),
-                                                  data.max_level));
+        level = data.growth_rate > 0 ? floordiv(st.current_turn - imp.founded, data.growth_rate) : 0;
+    } else if (!data.adjacency_improvements.empty()) {
+        level = adjacency_bonus(st, tile, data);
     }
-    if (!data.adjacency_improvements.empty())
-        return std::min(adjacency_bonus(st, tile, data), max_level(st, data, owner));
-    return imp.level;
+    if (data.max_level > 0) level = std::min<int64_t>(level, max_level(st, data, st.player(tile.owner)));
+    return static_cast<int>(level);
 }
 
 bool is_improvement_doubled(const GameState& st, const Tile& tile, const ImprovementData& data) {
@@ -925,14 +986,27 @@ int calculate_work(const GameState& st, const Tile& tile, int level) {
 
 int calculate_work_foreign(const GameState& st, const Tile& tile, const Player& player) {
     if (tile.owner == player.id) return calculate_work(st, tile, tile.has_imp ? tile.imp.level : 0);
+    // the reference engine's turns.rs player_work: any unit there of someone but the capital's owner (Nature aside) stops it
     if (tile.owner != 0 && tile.capital_of == tile.owner &&
-        !(tile.unit >= 0 && st.units[tile.unit].owner == player.id))
+        !(tile.unit >= 0 && st.units[tile.unit].owner != NATURE_PLAYER_ID && st.units[tile.unit].owner != tile.owner))
         return income_from_embassy(st, st.player(tile.owner), &player);
     return 0;
 }
 
-int raw_production(const GameState&, const Tile& tile) {
-    return tile.has_imp ? std::max(0, tile.imp.level + tile.imp.production - 1) : 0;
+// TileDataExtensions.CalculateRawProduction as the reference engine's infiltrate.rs raw_production has it: a city's level
+// plus production, less 1 unless it is its owner's capital (start tile); an improvement with work and adjacency
+// improvements yields work x level.
+int raw_production(const GameState& st, const Tile& tile) {
+    if (!tile.has_imp) return 0;
+    int result = 0;
+    if (tile.is_city() && tile.owner != 0) {
+        const Player* p = st.player(tile.owner);
+        if (p == nullptr) return 0;
+        result = tile.imp.level + tile.imp.production - (p->start_tile != tile.xy() ? 1 : 0);
+    }
+    const ImprovementData& d = tile.imp.data();
+    if (d.work > 0 && !d.adjacency_improvements.empty()) result = std::max(0, d.work * tile.imp.level);
+    return result;
 }
 
 int income_for(const GameState& st, const Player& player) {
@@ -1050,15 +1124,17 @@ bool meets_requirement(const GameState&, const Tile& tile, const ImprovementData
     return true;
 }
 
+// GameLogicData.MeetsAdjacencyRequirement as the reference engine's menu.rs adjacency has it: some neighbour (x outer,
+// y inner) of the tile's own owner matches any requirement.
 bool meets_adjacency_requirement(const GameState& st, const Tile& tile, const std::vector<Requirement>& reqs) {
     if (reqs.empty()) return true;
     for (int dx = -1; dx <= 1; ++dx) {
         for (int dy = -1; dy <= 1; ++dy) {
             if (dx == 0 && dy == 0) continue;
             const Tile* n = st.tile(tile.x + dx, tile.y + dy);
-            if (n == nullptr) continue;
+            if (n == nullptr || n->owner != tile.owner) continue;
             for (const auto& r : reqs) {
-                if (r.improvement && n->has_imp && n->imp.type == r.improvement && n->owner == tile.owner) return true;
+                if (r.improvement && n->has_imp && n->imp.type == r.improvement) return true;
                 if (r.terrain && n->terrain == r.terrain) return true;
                 if (r.resource && n->resource == r.resource) return true;
             }
@@ -1070,6 +1146,9 @@ bool meets_adjacency_requirement(const GameState& st, const Tile& tile, const st
 bool can_build(GameState& st, const Tile& tile, const Player& player, const ImprovementData& data) {
     PG_PROF("R::can_build");
     if (data.hidden) return false;
+    // every test below is independent and free of effects, so their order does not change the answer; the terrain
+    // and resource requirement rules out most improvements on a tile at once
+    if (!meets_requirement(st, tile, data, player)) return false;
     if (data.type == ImprovementType::Road) {
         if (tile.road_present() || (tile.owner != 0 && tile.owner != player.id)) return false;
     } else if (tile.owner != player.id) {
@@ -1102,8 +1181,7 @@ bool can_build(GameState& st, const Tile& tile, const Player& player, const Impr
                                 (unit->has(UnitAbility::Land) && tile.has_effect(TileEffect::Algae))))
             return false;
     }
-    return meets_requirement(st, tile, data, player) &&
-           meets_adjacency_requirement(st, tile, data.adjacency_requirements);
+    return meets_adjacency_requirement(st, tile, data.adjacency_requirements);
 }
 
 bool can_destroy(GameState& st, const Tile& tile, const Player& player) {
@@ -1178,12 +1256,13 @@ bool can_unit_build(const Unit& unit) {
 bool can_disembark(const GameState& st, const Unit& unit) {
     if (unit.passenger < 0) return false;
     const Tile* tile = st.tile(unit.coordinates);
-    if (tile->is_wetland()) return true;
+    if (tile->is_wet()) return true;   // the reference engine's menu.rs: aquarion.rs wetland
     return tile->has_imp && tile->imp.data().has(ImprovementAbility::Bridge);
 }
 
-bool is_freezable_unit(const GameState&, const Unit& unit, const Player& player) {
-    return unit.owner != player.id && !has_peace_with(&player, unit.owner) && !unit.has_effect(UnitEffect::Frozen);
+// the reference engine's polaris.rs freezable: not the player's, not at peace or in cool-down with it, not frozen.
+bool is_freezable_unit(const GameState& st, const Unit& unit, const Player& player) {
+    return !has_active_peace_treaty(st, unit, &player) && !unit.has_effect(UnitEffect::Frozen);
 }
 
 bool is_freezable(GameState& st, const Tile& tile, const Player& player, bool only_owned) {

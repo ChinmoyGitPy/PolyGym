@@ -12,6 +12,7 @@ learner's command the other seats play until it is the learner's turn again or t
 Spaces
 - action: `Discrete(n)` with a legality mask in `info["action_mask"]` and `env.action_masks()` (sb3-contrib
   MaskablePPO); set `mask_in_obs=True` to also put it in the observation under "action_mask".
+  `env.legal_actions()` gives the legal action ids alone (sorted), without a pass over the mask.
 - observation (`obs_format="onehot"`, default): {"map": float32 (H, W, C), "global": float32 (G,)}; see
   polygym/engine/observation.py for the channel and feature names (`env.unwrapped.map_channels`,
   `env.unwrapped.global_features`). `obs_format="compact"` gives categorical int planes instead.
@@ -103,6 +104,7 @@ class PolytopiaEnv(gym.Env):
         self.map_channels = map_channel_names(self.engine.n_players)
         self.global_features = global_feature_names(self.engine.n_players)
         self._mask = np.zeros(self.engine.num_actions, dtype=bool)
+        self._legal = np.zeros(0, dtype=np.int64)     # the learner's legal action ids (sorted), as in _mask
         self._started = False
 
     # ---- helpers ----------------------------------------------------------------------------------
@@ -111,22 +113,31 @@ class PolytopiaEnv(gym.Env):
         return e.is_terminal() or not e.is_alive(self.learner_id)
 
     def _run_others(self):
-        e = self.engine
-        while not self._done() and not e.is_truncated() and e.current_player() != self.learner_id:
+        e, learner, policies = self.engine, self.learner_id, self.policies
+        while True:   # the checks of _done(), then truncation, then whose turn it is, in that order
+            if e.is_terminal() or not e.is_alive(learner) or e.is_truncated():
+                return
             pid = e.current_player()
-            e.step(self.policies[pid - 1](e, pid))
+            if pid == learner:
+                return
+            e.step(policies[pid - 1](e, pid))
 
-    def _refresh(self):
+    def _refresh(self, done=None):
+        """The learner's legal actions now (none while the episode is over or another seat is to move). The mask
+        is the env's own array, built from the legal ids (no copy of the engine's). `done`: _done(), if known."""
         e = self.engine
-        if self._done() or e.current_player() != self.learner_id:
+        if (self._done() if done is None else done) or e.current_player() != self.learner_id:
+            self._legal = np.zeros(0, dtype=np.int64)
             self._mask = np.zeros(e.num_actions, dtype=bool)
         else:
-            self._mask = e.action_mask().copy()
+            self._legal = e.get_legal_actions()
+            self._mask = np.zeros(e.num_actions, dtype=bool)
+            self._mask[self._legal] = True
 
     def _obs(self):
         o = self.engine.observe(self.learner_id)
         if self.mask_in_obs:
-            o["action_mask"] = self._mask.astype(np.int8)
+            o["action_mask"] = self._mask.view(np.int8).copy()   # the 0/1 bytes of the bool mask
         return o
 
     def _info(self):
@@ -152,8 +163,13 @@ class PolytopiaEnv(gym.Env):
     def action_masks(self) -> np.ndarray:
         return self._mask
 
+    def legal_actions(self) -> np.ndarray:
+        """The learner's legal action ids, sorted (the True entries of `action_masks()`): far cheaper than
+        scanning the mask when an agent does not need it whole."""
+        return self._legal.copy()
+
     def sample_legal_action(self) -> int:
-        return int(self.np_random.choice(np.flatnonzero(self._mask)))
+        return int(self.np_random.choice(self._legal))
 
     def describe_action(self, action: int) -> str:
         return self.engine.describe_action(action)
@@ -164,15 +180,14 @@ class PolytopiaEnv(gym.Env):
         if self._done() or self.engine.is_truncated():
             raise RuntimeError("episode is over; call reset()")
         action = int(action)
-        if not (0 <= action < self.engine.num_actions and self._mask[action]):
+        if not (0 <= action < self._mask.size and self._mask[action]):
             if self.invalid_action == "raise":
                 raise IllegalAction(f"illegal action {action}: choose from info['action_mask'] / env.action_masks(), "
                                     "or create the env with invalid_action='end_turn' or 'penalty'")
             if self.invalid_action == "penalty":
                 return self._obs(), -0.1, False, False, self._info()
-            legal = np.flatnonzero(self._mask)
             end = self.engine.end_turn_action
-            action = end if self._mask[end] else int(legal[0])
+            action = end if self._mask[end] else int(self._legal[0])
         self.engine.step(action)
         self._run_others()
         e = self.engine
@@ -184,7 +199,7 @@ class PolytopiaEnv(gym.Env):
             won = e.winner() == self.learner_id and e.is_alive(self.learner_id)
             reward += 1.0 if won else -1.0
         truncated = not terminated and e.is_truncated()
-        self._refresh()
+        self._refresh(done=terminated)
         return self._obs(), reward, terminated, truncated, self._info()
 
     def render(self):

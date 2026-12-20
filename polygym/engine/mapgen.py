@@ -61,6 +61,8 @@ class Settings:
     maxSuburbCount: int = 2
     surroundingSpaceValue: float = 0.5
     shallowPercentOfWater: float = 0.0
+    equalityIterations: int = 50        # the fairness loop's candidates (no preset changes them)
+    equalityLimit: float = 1.01         # f32 0x3f8147ae: a candidate fairer than this is kept at once
 
     @staticmethod
     def preset(name):
@@ -121,30 +123,29 @@ class Continent:
         self.has_alien_climate = False
 
     def set_player(self, tribe_rec, climate, skin, start, requires_fallback):
+        """The player's part of a continent (the reference engine's candidate.rs apply_tribe): the alien-climate flag,
+        Aquacrop's base chance of 0.3 for every tribe, then the tribe's terrain and resource modifiers, each
+        multiplying a non-zero default or replacing a zero one."""
         self.has_alien_climate = "alienclimate" in tribe_rec.get("tribeAbilities", [])
         alien_fallback = self.has_alien_climate and requires_fallback
         self.climate = 7 if alien_fallback else climate          # Imperius
         self.skin = 0 if alien_fallback else skin
+        self.aquacrop = F32(0.3)
+
+        def modify(cur, v):
+            return F32(cur * v) if cur > 0.0 else v
+
+        terrains = {WATER: "water", OCEAN: "ocean", FIELD: "field", MOUNTAIN: "mountain", FOREST: "forest",
+                    ICE: "ice"}
         for k, v in tribe_rec.get("terrainModifier", {}).items():  # SetTerrainModifiers 0x027f18b0
-            t, v = TERRAIN[k], F32(v)
-            if t == WATER and v > 1.0:
-                self.water = F32(v * F32(0.2))
-            elif t == OCEAN and v > 1.0:
-                self.ocean = F32(v * self.ocean)
-            elif t == FIELD:
-                self.field = F32(v * self.field)
-            elif t == MOUNTAIN:
-                self.mountain = F32(v * self.mountain)
-            elif t == FOREST:
-                self.forest = F32(v * self.forest)
-            elif t == ICE:
-                self.ice = F32(v * self.ice)
+            t = TERRAIN[k]
+            if t in terrains:
+                setattr(self, terrains[t], modify(getattr(self, terrains[t]), F32(v)))
         names = {1: "game", 2: "crop", 3: "fish", 4: "whale", 5: "metal", 6: "fruit", 7: "spores", 9: "aquacrop"}
         for k, v in tribe_rec.get("resourceModifier", {}).items():  # SetResourceModifiers 0x027f1ac8
             r = RES[k]
             if r in names:
-                cur = getattr(self, names[r])
-                setattr(self, names[r], F32(F32(v) * (cur if cur > 0.0 else F32(1.0))))
+                setattr(self, names[r], modify(getattr(self, names[r]), F32(v)))
         self.tiles.append(start)
 
     def terrain_mod(self, t):
@@ -1051,7 +1052,7 @@ class MapGen:
                     if t.climate == cap.climate and t.skin == cap.skin and t.terrain in (FOREST, FIELD):
                         t.effects.append(1)      # TileData.Flood: EffectType.Flooded
         self.add_ruins(cdiv(len(self.tiles), 40))
-        self.add_starfish(F32(F32(s.richness) * F32(len(self.tiles))) / F32(25.0))
+        self.add_starfish(F32(F32(F32(len(self.tiles)) * F32(s.wetness)) / F32(25.0)))   # tiles * wetness / 25
         for p in self.players:                 # PrepareAlienClimates
             tr = tribes[p["tribe"]]
             if "alienclimate" in tr.get("tribeAbilities", []) and tr.get("idx") == POLARIS:
