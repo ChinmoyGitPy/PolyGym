@@ -3,6 +3,12 @@
 First baselines for PolyGym's standard task, all trained on one 6-core laptop CPU (no GPU), with
 `scripts/ppo_baselines.py`. Every number below comes from that script's evaluation files.
 
+> These runs used the observation of PolyGym 0.3.0, which also showed some things the game hides from a player:
+> resources not yet revealed by the player's technologies or under a building, other players' units' moved and
+> attacked flags and the unit a ship carries, and whether other players' cities are connected to their capital.
+> The observation now shows only what the player's screen shows (see the changelog); the agents have not been
+> retrained on it yet, and models trained before the change see a different input after it.
+
 ## The task
 
 - 2 players, Imperius vs Bardur, 11×11 Lakes map, Domination, cut off at turn 30.

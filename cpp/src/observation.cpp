@@ -119,7 +119,9 @@ void encode_onehot(GameState& st, int observer_id, int n_players, float* map, fl
         float* cell = map + (size_t(t.y) * st.width + t.x) * C;
         cell[L.explored] = 1.0f;
         cell[L.terrain + t.terrain - 1] = 1.0f;
-        if (t.resource) cell[L.resource + t.resource - 1] = 1.0f;
+        // TileData.GetResource: none under an improvement, and only kinds the observer's techs reveal
+        int res = R::get_resource(st, t, observer_id);
+        if (res) cell[L.resource + res - 1] = 1.0f;
         if (t.has_imp) {
             const Improvement& imp = t.imp;
             cell[L.improvement + list_index(ImprovementType::kList + 1, N_IMPROVEMENTS, imp.type)] = 1.0f;
@@ -129,7 +131,8 @@ void encode_onehot(GameState& st, int observer_id, int n_players, float* map, fl
                 cell[L.capital] = t.capital_of != 0 ? 1.0f : 0.0f;
                 cell[L.city_xp] = float(imp.xp);
                 cell[L.city_production] = float(imp.production);
-                cell[L.city_connected] = R::is_connected(t) ? 1.0f : 0.0f;
+                if (t.owner == observer_id)   // shown to the city's owner only
+                    cell[L.city_connected] = R::is_connected(t) ? 1.0f : 0.0f;
             }
         }
         if (t.owner && t.owner != NATURE_PLAYER_ID) cell[L.owner + rel.get(t.owner, 0) - 1] = 1.0f;
@@ -144,12 +147,15 @@ void encode_onehot(GameState& st, int observer_id, int n_players, float* map, fl
             int mh = R::max_health(st, *u);
             cell[L.unit_hp_ratio] = mh ? float(double(u->health) / double(mh)) : 0.0f;
             cell[L.unit_hp] = float(double(u->health) / 10.0);
-            cell[L.unit_moved] = u->moved ? 1.0f : 0.0f;
-            cell[L.unit_attacked] = u->attacked ? 1.0f : 0.0f;
+            bool own = u->owner == observer_id;
+            if (own) {   // another player's unit does not show these
+                cell[L.unit_moved] = u->moved ? 1.0f : 0.0f;
+                cell[L.unit_attacked] = u->attacked ? 1.0f : 0.0f;
+            }
             cell[L.unit_veteran] = u->promotion_level > 0 ? 1.0f : 0.0f;
             cell[L.unit_passenger] = u->passenger >= 0 ? 1.0f : 0.0f;
             for (int e = 0; e < UnitEffect::kCount; ++e)
-                if (u->has_effect(e)) cell[L.unit_effect + e] = 1.0f;
+                if (u->has_effect(e) && (own || e != UnitEffect::DoubleReady)) cell[L.unit_effect + e] = 1.0f;
         }
     }
     const Player& p = *st.player(observer_id);
@@ -201,7 +207,7 @@ void encode_compact(GameState& st, int observer_id, int n_players, int16_t* tile
         auto set = [&](int pl, int v) { tiles[pl * plane + c] = static_cast<int16_t>(v); };
         set(P_EXPLORED, 1);
         set(P_TERRAIN, t.terrain);
-        set(P_RESOURCE, t.resource);
+        set(P_RESOURCE, R::get_resource(st, t, observer_id));
         set(P_OWNER, rel.get(t.owner, 0));
         set(P_ROAD, t.has_road ? 1 : 0);
         set(P_ROUTE, t.has_route ? 1 : 0);
@@ -220,9 +226,15 @@ void encode_compact(GameState& st, int observer_id, int n_players, int16_t* tile
             set(P_UNIT_TYPE, u->type);
             set(P_UNIT_OWNER, rel.get(u->owner, 0));
             set(P_UNIT_HEALTH, u->health);
-            set(P_UNIT_FLAGS, (u->moved ? 1 : 0) | (u->attacked ? 2 : 0) | (u->promotion_level > 0 ? 4 : 0));
-            set(P_UNIT_EFFECTS, static_cast<int>(u->effects));
-            set(P_UNIT_PASSENGER, u->passenger >= 0 ? st.units[u->passenger].type : 0);
+            // moved / attacked (bits 0-1), DoubleReady and the carried unit's type show to the owner only
+            bool own = u->owner == observer_id;
+            int flags = u->promotion_level > 0 ? 4 : 0;
+            if (own) flags |= (u->moved ? 1 : 0) | (u->attacked ? 2 : 0);
+            set(P_UNIT_FLAGS, flags);
+            int fx = static_cast<int>(u->effects);
+            if (!own) fx &= ~(1 << UnitEffect::DoubleReady);
+            set(P_UNIT_EFFECTS, fx);
+            set(P_UNIT_PASSENGER, (own && u->passenger >= 0) ? st.units[u->passenger].type : 0);
         }
     }
     const Player& p = *st.player(observer_id);

@@ -89,8 +89,8 @@ def unit_status(state, u, owner_view=True) -> str:
             parts.append("done this turn")
     if u.promotion_level > 0:
         parts.append("veteran")
-    if u.passenger is not None:
-        parts.append(f"carrying {pretty(u.passenger.type.name)}")
+    if u.passenger is not None:          # another player's ship does not show which unit it carries
+        parts.append(f"carrying {pretty(u.passenger.type.name)}" if owner_view else "carrying a unit")
     effects = [pretty(e.name).lower() for e in u.effects if e != UnitEffect.DoubleReady]
     if effects:
         parts.append(", ".join(effects))

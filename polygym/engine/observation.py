@@ -4,6 +4,16 @@ Fog follows the game: a tile is visible once explored (`TileData.explorers`, per
 tiles are visible unless they are invisible enemies (`TileData.GetUnit(includeHidden = false)`). Ownership is
 relative to the observer: seat 0 = the observer, then the other seats in turn order after the observer.
 
+Only what the observer's own screen shows is encoded:
+- a resource shows as `TileData.GetResource` gives it: not under an improvement, and only once the observer's
+  technologies reveal its kind (`IsResourceVisibleToPlayer`: an unlocked improvement, or one a tech the
+  observer can research next unlocks, needs it);
+- another player's unit shows its type, owner, health, veteran mark, status effects and whether it carries a
+  unit (which its type implies), but not whether it has moved or attacked, its double-attack readiness
+  (`DoubleReady`) or the type of the unit it carries;
+- another player's city shows its level, capital mark, population progress and production, but not whether
+  it is connected to its owner's capital.
+
 Two formats:
 
 "onehot" (default), for CNN/MLP policies:
@@ -56,6 +66,31 @@ def _bits(values):
     for v in values:
         b |= 1 << int(v)
     return b
+
+
+def visible_resources(state, observer_id):
+    """The resource kinds the observer's technologies reveal (`IsResourceVisibleToPlayer`), computed once per
+    observation: a tile then shows its resource as `TileData.GetResource` does, if it has no improvement and
+    its kind is in this set."""
+    p = state.player(observer_id)
+    if p is None:
+        return frozenset()
+    return frozenset(r for r in RESOURCES if R.is_resource_visible(state, p, r))
+
+
+def shown_resource(tile, visible):
+    """`TileData.GetResource` for an explored tile, given `visible_resources`: None when hidden."""
+    r = tile.resource
+    if not r or tile.improvement is not None or r not in visible:
+        return None
+    return r
+
+
+def shown_effects(unit, observer_id):
+    """A unit's status effects as the observer sees them: another player's unit hides its DoubleReady flag."""
+    if unit.owner == observer_id:
+        return list(unit.effects)
+    return [e for e in unit.effects if e != UnitEffect.DoubleReady]
 
 
 # ------------------------------------------------------------------------------------------------
@@ -117,14 +152,16 @@ def encode_onehot(state, observer_id, n_players):
     u_off = idx["unit_" + UNITS[0].name.lower()]
     uo_off = idx["unit_owner_seat0"]
     ue_off = idx["unit_effect_" + UNIT_EFFECTS[0].name.lower()]
+    visible = visible_resources(state, observer_id)
     for t in state.map.tiles:
         if not t.get_explored(observer_id):
             continue
         cell = m[t.y, t.x]
         cell[0] = 1.0
         cell[t_off + int(t.terrain) - 1] = 1.0
-        if t.resource:
-            cell[r_off + int(t.resource) - 1] = 1.0
+        res = shown_resource(t, visible)
+        if res is not None:
+            cell[r_off + int(res) - 1] = 1.0
         imp = t.improvement
         if imp is not None:
             cell[i_off + IMPROVEMENTS.index(imp.type)] = 1.0
@@ -134,7 +171,8 @@ def encode_onehot(state, observer_id, n_players):
                 cell[idx["capital"]] = float(t.capital_of != 0)
                 cell[idx["city_xp"]] = imp.xp
                 cell[idx["city_production"]] = imp.production
-                cell[idx["city_connected"]] = float(R.is_connected(t))
+                if t.owner == observer_id:            # shown to the city's owner only
+                    cell[idx["city_connected"]] = float(R.is_connected(t))
         if t.owner and t.owner != NATURE_PLAYER_ID:
             cell[o_off + rel[t.owner] - 1] = 1.0
         cell[idx["road"]] = float(t.has_road)
@@ -149,11 +187,12 @@ def encode_onehot(state, observer_id, n_players):
             mh = R.max_health(u)
             cell[idx["unit_hp_ratio"]] = u.health / mh if mh else 0.0
             cell[idx["unit_hp"]] = u.health / 10.0
-            cell[idx["unit_moved"]] = float(u.moved)
-            cell[idx["unit_attacked"]] = float(u.attacked)
+            if u.owner == observer_id:                # another player's unit does not show these
+                cell[idx["unit_moved"]] = float(u.moved)
+                cell[idx["unit_attacked"]] = float(u.attacked)
             cell[idx["unit_veteran"]] = float(u.promotion_level > 0)
             cell[idx["unit_passenger"]] = float(u.passenger is not None)
-            for e in u.effects:
+            for e in shown_effects(u, observer_id):
                 cell[ue_off + int(e)] = 1.0
     g = np.zeros(len(gnames), dtype=np.float32)
     p = state.player(observer_id)
@@ -212,13 +251,15 @@ def encode_compact(state, observer_id, n_players):
     W, H = state.map.width, state.map.height
     tiles = np.zeros((len(TILE_PLANES), H, W), dtype=np.int16)
     rel = relative_ids(state, observer_id)
+    visible = visible_resources(state, observer_id)
     for t in state.map.tiles:
         if not t.get_explored(observer_id):
             continue
         y, x = t.y, t.x
         tiles[PLANE["explored"], y, x] = 1
         tiles[PLANE["terrain"], y, x] = int(t.terrain)
-        tiles[PLANE["resource"], y, x] = int(t.resource) if t.resource else 0
+        res = shown_resource(t, visible)
+        tiles[PLANE["resource"], y, x] = int(res) if res is not None else 0
         tiles[PLANE["owner"], y, x] = rel.get(t.owner, 0)
         tiles[PLANE["road"], y, x] = int(t.has_road)
         tiles[PLANE["route"], y, x] = int(t.has_route)
@@ -236,9 +277,14 @@ def encode_compact(state, observer_id, n_players):
             tiles[PLANE["unit_type"], y, x] = int(u.type)
             tiles[PLANE["unit_owner"], y, x] = rel.get(u.owner, 0)
             tiles[PLANE["unit_health"], y, x] = u.health
-            tiles[PLANE["unit_flags"], y, x] = int(u.moved) | int(u.attacked) << 1 | int(u.promotion_level > 0) << 2
-            tiles[PLANE["unit_effects"], y, x] = _bits(u.effects)
-            tiles[PLANE["unit_passenger"], y, x] = int(u.passenger.type) if u.passenger is not None else 0
+            own = u.owner == observer_id
+            # moved / attacked (bits 0-1) and the carried unit's type show to the unit's owner only
+            flags = int(u.promotion_level > 0) << 2
+            if own:
+                flags |= int(u.moved) | int(u.attacked) << 1
+            tiles[PLANE["unit_flags"], y, x] = flags
+            tiles[PLANE["unit_effects"], y, x] = _bits(shown_effects(u, observer_id))
+            tiles[PLANE["unit_passenger"], y, x] = int(u.passenger.type) if (own and u.passenger is not None) else 0
     p = state.player(observer_id)
     trig = pending_trigger(state, observer_id)
     tx, ty = trig.coordinates if (trig is not None and trig.coordinates is not None) else (-1, -1)

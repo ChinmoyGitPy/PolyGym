@@ -3,6 +3,23 @@
 All notable changes to PolyGym are listed here. The project follows [Semantic Versioning](https://semver.org);
 until 1.0, a minor version may change the API.
 
+## Unreleased
+
+### Changed
+
+- **Observations show only what the player's own screen shows** (both formats, both engines, and the LLM text
+  view). Before, they also showed things the game hides from a player:
+  - resources the player's technologies have not revealed yet, and resources under a building. A resource now
+    shows as the game's own `TileData.GetResource` gives it;
+  - whether another player's unit has moved or attacked, and its double-attack readiness (`DoubleReady`);
+  - which unit another player's ship carries (the compact `unit_passenger` plane and the text view; the one-hot
+    "carries a unit" flag stays, since the ship's type implies it);
+  - whether another player's city is connected to its capital (one-hot `city_connected`).
+
+  Other players' city population progress and production, and their units' status effects, still show: the
+  game's screen shows them. The layout is unchanged, but models trained on 0.3.0 observations see a different
+  input and should be retrained.
+
 ## 0.3.0 (2026-12-16)
 
 First release on PyPI.

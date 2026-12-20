@@ -184,12 +184,16 @@ With `obs_format="onehot"` (the default), the observation is a dict:
 
 | Key | Shape (2 players, 11×11) | Contents |
 |---|---|---|
-| `map` | `float32 (H, W, C)`, here `(11, 11, 168)` | per tile: explored, terrain, resource, building and level, city flags, owner, roads, tile effects, unit type, owner, HP, veteran, moved/attacked, unit effects |
+| `map` | `float32 (H, W, C)`, here `(11, 11, 168)` | per tile: explored, terrain, resource, building and level, city flags, owner, roads, tile effects, unit type, owner, HP, veteran, moved/attacked (own units), unit effects |
 | `global` | `float32 (G,)`, here `(74,)` | stars, income, turn, score, cities, kills, units, the pending choice, 50 tech bits, one row per opponent |
 
 - **Ownership is relative to the observer:** channel `owner_seat0` is always "mine". A model therefore plays
   any seat, but the channel count depends on the number of players.
-- **Fog of war follows the game:** unexplored tiles are all zeros, and hidden enemy units are not shown.
+- **Only what the player's screen shows:** unexplored tiles are all zeros and hidden enemy units are not
+  shown. A resource shows only once your technologies reveal its kind, and not under a building (the game's
+  own `TileData.GetResource`). Other players' units do not show whether they have moved or attacked, their
+  double-attack readiness or which unit a ship carries, and other players' cities do not show whether they are
+  connected to their capital.
 - **Channel names:** `env.unwrapped.map_channels` and `env.unwrapped.global_features`.
 - **Compact form:** `obs_format="compact"` gives categorical `int16` planes instead, for models that embed
   categories themselves.
@@ -507,7 +511,9 @@ first, then fine-tuning with PPO, reaches about `bot:normal`'s level after 1M st
 wide spread against the stronger bots) and one longer run comes close to `bot:hard` on won-or-led rates after
 2.5M, without the bots' bonus stars (it is still eliminated more often than `bot:hard`).
 No learned agent yet comes close to `bot:crazy`, and none conquers the bots outright. Every run, the ablations, the method and
-how to reproduce it: [docs/rl_baselines.md](docs/rl_baselines.md).
+how to reproduce it: [docs/rl_baselines.md](docs/rl_baselines.md). These agents were trained and evaluated with
+the observation of 0.3.0, which also showed some things the game hides from a player (see the
+[changelog](CHANGELOG.md)); they have not been retrained on the corrected observation yet.
 
 ---
 
