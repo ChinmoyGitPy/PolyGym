@@ -3,7 +3,7 @@
 All notable changes to PolyGym are listed here. The project follows [Semantic Versioning](https://semver.org);
 until 1.0, a minor version may change the API.
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-21)
 
 ### Baselines moved to baselines.md
 
